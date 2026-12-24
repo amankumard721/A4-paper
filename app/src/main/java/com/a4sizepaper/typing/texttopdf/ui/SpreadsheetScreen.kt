@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -92,7 +91,8 @@ internal fun SpreadsheetScreen(
         containerColor = c.bg,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            AppTopBar(
+                colors = SheetLook.bar,
                 title = {
                     Column {
                         Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -100,7 +100,7 @@ internal fun SpreadsheetScreen(
                             if (book.dirty) tr("Unsaved changes", "बदलाव सहेजे नहीं गए")
                             else tr("Spreadsheet", "स्प्रेडशीट"),
                             style = MaterialTheme.typography.labelSmall,
-                            color = c.muted,
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = .8f),
                         )
                     }
                 },
@@ -158,100 +158,31 @@ internal fun SpreadsheetScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Surface(color = c.accentSoft) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        sheetColumn(column) + (row + 1),
-                        Modifier.width(54.dp),
-                        fontWeight = FontWeight.Bold,
-                        color = c.accentText,
-                    )
-                    TextButton(
-                        onClick = { edit = value },
-                        enabled = !saving,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            value.ifEmpty { tr("Edit selected cell", "चुनी सेल बदलें") },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    IconButton(onClick = { edit = value }, enabled = !saving) {
-                        Icon(Icons.Rounded.Edit, tr("Edit cell", "सेल बदलें"))
-                    }
-                }
-            }
+            SheetFormulaBar(row, column, value, onEdit = { if (!saving) edit = value })
             key(sheetIndex) {
-                val horizontal = rememberScrollState()
-                Column(Modifier.weight(1f).fillMaxWidth().horizontalScroll(horizontal)) {
-                    Row {
-                        GridCell("", 48, header = true)
-                        repeat(columnCount) { index ->
-                            GridCell(
-                                sheetColumn(index),
-                                112,
-                                header = true,
-                                selected = index == column,
-                            )
-                        }
-                    }
-                    LazyColumn(Modifier.width((48 + columnCount * 112).dp).weight(1f)) {
-                        items(rowCount) { index ->
-                            Row {
-                                GridCell(
-                                    (index + 1).toString(),
-                                    48,
-                                    header = true,
-                                    selected = index == row,
-                                )
-                                repeat(columnCount) { col ->
-                                    GridCell(
-                                        sheet.cells[index to col].orEmpty(),
-                                        112,
-                                        selected = index == row && col == column,
-                                    ) {
-                                        if (!saving) {
-                                            if (index == row && col == column) edit = value
-                                            row = index
-                                            column = col
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                SheetGrid(
+                    sheet.cells, rowCount, columnCount, row, column, Modifier.weight(1f).fillMaxWidth(),
+                    onOpen = { if (!saving) edit = value },
+                ) { r, col ->
+                    if (!saving) {
+                        row = r
+                        column = col
                     }
                 }
             }
-            Surface(color = c.surface) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    book.sheets.forEachIndexed { index, item ->
-                        FilterChip(
-                            selected = sheetIndex == index,
-                            onClick = {
-                                sheetIndex = index
-                                row = 0
-                                column = 0
-                            },
-                            label = { Text(item.name, maxLines = 1) },
-                        )
-                    }
-                }
+            SheetTabs(book.sheets.map { it.name }, sheetIndex) {
+                sheetIndex = it
+                row = 0
+                column = 0
             }
+            Surface(color = c.surface) { Column {
+                MakePdfButton(enabled = !saving, brush = SheetLook.brush) { onExport("save") }
+            } }
         }
     }
 
     edit?.let { input ->
-        AlertDialog(
+        SoftDialog(
             onDismissRequest = { edit = null },
             title = { Text(sheetColumn(column) + (row + 1)) },
             text = {
@@ -263,7 +194,7 @@ internal fun SpreadsheetScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                DialogConfirm(
                     onClick = {
                         val cells = sheet.cells.toMutableMap()
                         if (input.isEmpty()) cells.remove(cell) else cells[cell] = input
@@ -277,12 +208,12 @@ internal fun SpreadsheetScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { edit = null }) { Text(tr("Cancel", "रद्द करें")) }
+                DialogCancel(onClick = { edit = null }) { Text(tr("Cancel", "रद्द करें")) }
             },
         )
     }
     if (showInfo)
-        AlertDialog(
+        SoftDialog(
             onDismissRequest = { showInfo = false },
             title = { Text(tr("Workbook details", "वर्कबुक की जानकारी")) },
             text = {
@@ -300,56 +231,46 @@ internal fun SpreadsheetScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showInfo = false }) { Text(tr("Close", "बंद करें")) }
+                DialogConfirm(onClick = { showInfo = false }) { Text(tr("Close", "बंद करें")) }
             },
         )
     if (confirmExit)
-        AlertDialog(
+        SoftDialog(
             onDismissRequest = { confirmExit = false },
             title = { Text(tr("Discard unsaved changes?", "बिना सहेजे बदलाव हटाएँ?")) },
-            confirmButton = { TextButton(onClick = onBack) { Text(tr("Discard", "हटाएँ")) } },
+            confirmButton = { DialogConfirm(onClick = onBack) { Text(tr("Discard", "हटाएँ")) } },
             dismissButton = {
-                TextButton(onClick = { confirmExit = false }) {
+                DialogCancel(onClick = { confirmExit = false }) {
                     Text(tr("Keep editing", "संपादन जारी रखें"))
                 }
             },
         )
     failure?.let { message ->
-        AlertDialog(
+        SoftDialog(
             onDismissRequest = { failure = null },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { failure = null }) { Text(tr("OK", "ठीक है")) }
+                DialogConfirm(onClick = { failure = null }) { Text(tr("OK", "ठीक है")) }
             },
         )
     }
 }
 
+/** The next thing most people want from a sheet, so it is not left inside a menu. */
 @Composable
-private fun GridCell(
-    value: String,
-    width: Int,
-    header: Boolean = false,
-    selected: Boolean = false,
-    onClick: (() -> Unit)? = null,
-) {
-    val c = AppTheme.colors
-    val background = if (selected) c.accentSoft else if (header) c.cardFooter else c.surface
-    Box(
-        Modifier.width(width.dp)
-            .height(48.dp)
-            .background(background)
-            .border(if (selected) 2.dp else 0.5.dp, if (selected) c.accentText else c.line)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 8.dp),
-        contentAlignment = if (header) Alignment.Center else Alignment.CenterStart,
+internal fun MakePdfButton(enabled: Boolean = true, brush: androidx.compose.ui.graphics.Brush = brandBrush, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick, enabled = enabled, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        color = androidx.compose.ui.graphics.Color.Transparent, contentColor = AppTheme.colors.onAccent,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text(
-            value,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = c.ink,
-            style = MaterialTheme.typography.bodySmall,
-        )
+        Row(
+            Modifier.background(brush).heightIn(min = 52.dp).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.PictureAsPdf, null, Modifier.size(22.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(tr("Make PDF", "PDF बनाएँ"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
     }
 }

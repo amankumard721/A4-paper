@@ -14,6 +14,9 @@ data class PageSettings(
     val fontSize: Int = 12,
     val lineHeight: Double = 1.5,
     val paragraphSpacing: Int = 8,
+    val header: String = "",
+    val footer: String = "",
+    val pageNumbers: Boolean = false,
 ) {
     val widthMm
         get() = if (landscape) 297.0 else 210.0
@@ -39,6 +42,7 @@ data class PageSettings(
                 paragraphSpacing in 0..30
         )
         require(fontFamily in FONTS)
+        require(header.length <= MAX_EDGE_TEXT && footer.length <= MAX_EDGE_TEXT)
         return this
     }
 
@@ -53,8 +57,12 @@ data class PageSettings(
             .put("fontSize", fontSize)
             .put("lineHeight", lineHeight)
             .put("paragraphSpacing", paragraphSpacing)
+            .put("header", header)
+            .put("footer", footer)
+            .put("pageNumbers", pageNumbers)
 
     companion object {
+        const val MAX_EDGE_TEXT = 100
         val FONTS = listOf("Noto Sans", "Noto Serif", "Monospace")
 
         fun fromJson(j: JSONObject) =
@@ -68,6 +76,9 @@ data class PageSettings(
                     j.optInt("fontSize", 12),
                     j.optDouble("lineHeight", 1.5),
                     j.optInt("paragraphSpacing", 8),
+                    j.optString("header").take(MAX_EDGE_TEXT),
+                    j.optString("footer").take(MAX_EDGE_TEXT),
+                    j.optBoolean("pageNumbers"),
                 )
                 .validate()
     }
@@ -146,55 +157,5 @@ data class Document(
                 j.optBoolean("isDraft"),
             )
         }
-    }
-}
-
-data class Template(
-    val id: String,
-    val name: String,
-    val category: String,
-    val description: String,
-    val paragraphs: List<String>,
-) {
-    companion object {
-        // Android's ICU regex parser rejects bare closing braces accepted by desktop Java.
-        private val placeholder = Regex("\\{\\{([^}]+)\\}\\}")
-    }
-
-    val fields: List<String>
-        get() =
-            placeholder
-                .findAll(paragraphs.joinToString("\n"))
-                .map { it.groupValues[1] }
-                .distinct()
-                .toList()
-
-    fun filledParagraphs(values: Map<String, String> = emptyMap()): List<String> =
-        paragraphs.map { text ->
-            placeholder.replace(text) {
-                values[it.groupValues[1]]?.takeIf(String::isNotBlank) ?: "[${it.groupValues[1]}]"
-            }
-        }
-
-    fun content(values: Map<String, String> = emptyMap()): String {
-        val nodes =
-            filledParagraphs(values).mapIndexed { index, filled ->
-                JSONObject()
-                    .put("type", "paragraph")
-                    .put(
-                        "content",
-                        JSONArray()
-                            .put(
-                                JSONObject().put("type", "text").put("text", filled).apply {
-                                    if (index == 0)
-                                        put(
-                                            "marks",
-                                            JSONArray().put(JSONObject().put("type", "bold")),
-                                        )
-                                }
-                            ),
-                    )
-            }
-        return JSONObject().put("type", "doc").put("content", JSONArray(nodes)).toString()
     }
 }

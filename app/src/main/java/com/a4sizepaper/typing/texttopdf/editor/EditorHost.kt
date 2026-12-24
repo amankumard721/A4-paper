@@ -141,6 +141,8 @@ class EditorHost(context: Context, private val onMessage: (JSONObject) -> Unit) 
     }
 
     init {
+        // Without this the page sees a height of zero and the sheet shrinks to one line.
+        layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = false
         settings.allowFileAccess = false
@@ -351,7 +353,14 @@ class EditorHost(context: Context, private val onMessage: (JSONObject) -> Unit) 
     fun setPageSettings(settings: JSONObject) =
         evaluateJavascript("window.Lekhak.settings($settings)", null)
 
-    fun setDark(dark: Boolean) = evaluateJavascript("window.Lekhak.theme($dark)", null)
+    fun setDark(dark: Boolean) {
+        setDesk(dark)
+        evaluateJavascript("window.Lekhak.theme($dark)", null)
+    }
+
+    /** The surface behind the paper; matches --desk in editor.css so opening never flashes white. */
+    fun setDesk(dark: Boolean) =
+        setBackgroundColor(if (dark) 0xFF0C0D0F.toInt() else 0xFFECECEF.toInt())
 
     fun zoom(value: Float) = evaluateJavascript("window.Lekhak.zoom($value)", null)
 

@@ -347,6 +347,7 @@ internal fun DocumentsLibrary(
             ?.let { doc ->
                 ModalBottomSheet(
                     onDismissRequest = { menuId = null },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     containerColor = colors.surface,
                     scrimColor = colors.scrim,
                     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),

@@ -54,6 +54,10 @@ export async function createVectorPdf(settings,{title='Document',progress=()=>{}
         if(style.backgroundColor!=='rgba(0, 0, 0, 0)')page.drawRectangle({x:(bounds.left-rect.left)*.75,y:page.getHeight()-(bounds.bottom-rect.top)*.75,width:bounds.width*.75,height:bounds.height*.75,color:rgb(...color(style.backgroundColor))});
         if(parseFloat(style.borderTopWidth)>0)page.drawRectangle({x:(bounds.left-rect.left)*.75,y:page.getHeight()-(bounds.bottom-rect.top)*.75,width:bounds.width*.75,height:bounds.height*.75,borderColor:rgb(...color(style.borderTopColor)),borderWidth:parseFloat(style.borderTopWidth)*.75});
       }
+      for(const line of body.querySelectorAll('hr[data-divider]')){
+        const bounds=line.getBoundingClientRect();
+        page.drawRectangle({x:(bounds.left-rect.left)*.75,y:page.getHeight()-(bounds.bottom-rect.top)*.75,width:bounds.width*.75,height:bounds.height*.75,color:rgb(...color(getComputedStyle(line).borderTopColor))});
+      }
       // Paint persistent text highlights before glyphs, using each wrapped inline fragment.
       for(const mark of body.querySelectorAll('mark[data-highlight]')){
         const fill=getComputedStyle(mark).backgroundColor;
@@ -69,7 +73,7 @@ export async function createVectorPdf(settings,{title='Document',progress=()=>{}
           page.drawImage(embeddedImages.get(image.src),{x:cx-w*Math.cos(t)/2+h*Math.sin(t)/2,y:cy-w*Math.sin(t)/2-h*Math.cos(t)/2,width:w,height:h,rotate:degrees(-g.angle)});
         }else{const r=image.getBoundingClientRect();page.drawImage(embeddedImages.get(image.src),{x:(r.left-rect.left)*.75,y:page.getHeight()-(r.bottom-rect.top)*.75,width:r.width*.75,height:r.height*.75});}
       }
-      const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);let textNode;const lines=[];
+      const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);let textNode;const lines=[];
       while((textNode=walker.nextNode())){
         const style=getComputedStyle(textNode.parentElement),size=parseFloat(style.fontSize),text=textNode.textContent;
         const decorations=new Set();for(let el=textNode.parentElement;el&&el!==body;el=el.parentElement)for(const d of getComputedStyle(el).textDecorationLine.split(' '))decorations.add(d);

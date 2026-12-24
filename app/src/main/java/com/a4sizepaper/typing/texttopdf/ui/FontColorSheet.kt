@@ -38,7 +38,10 @@ internal fun FontColorSheet(
             "#7c3aed" to tr("Purple", "बैंगनी"),
             "#db2777" to tr("Pink", "गुलाबी"),
         )
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Column(
             Modifier.fillMaxWidth()
                 .verticalScroll(rememberScrollState())

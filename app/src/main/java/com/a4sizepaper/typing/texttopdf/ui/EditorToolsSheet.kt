@@ -36,6 +36,11 @@ internal data class EditorFormatState(
     val fontFamily: String,
     val lineHeight: Double,
     val paragraphSpacing: Int,
+    val superscript: Boolean = false,
+    val subscript: Boolean = false,
+    val canIndent: Boolean = true,
+    val canOutdent: Boolean = false,
+    val painting: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

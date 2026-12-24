@@ -34,13 +34,14 @@ class ExcelImporter(private val context: Context) {
                 context.contentResolver
                     .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-                    ?: "Spreadsheet.xlsx"
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { '.' in it }
+                    ?: "Spreadsheet"
             val namedExtension = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
             val extension =
                 if (namedExtension in setOf("xlsx", "xls", "csv")) namedExtension
                 else
                     when (context.contentResolver.getType(uri)) {
-                        "application/vnd.ms-excel" -> "xls"
+                        "application/vnd.ms-excel", "application/msexcel", "application/x-msexcel", "application/x-excel" -> "xls"
                         "text/csv",
                         "text/comma-separated-values" -> "csv"
                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ->

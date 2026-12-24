@@ -63,13 +63,23 @@ export async function paginate(html,settings) {
   for(const table of source.querySelectorAll('table')){
     if(table.querySelector('table'))throw Error('Nested tables are not supported in A4 preview.');
     const cols=[...table.querySelectorAll(':scope > colgroup > col')];
-    const widths=cols.map(c=>parseFloat(c.style.width)||36),sum=widths.reduce((a,b)=>a+b,0);
-    table.style.width=Math.min(parseFloat(table.style.width)||width,width)+'px';table.style.minWidth='0';
+    const known=cols.map(c=>parseFloat(c.style.width)||0),total=Math.min(parseFloat(table.style.width)||width,width);
+    // Columns without a width share what is left, as they do on the writing screen.
+    const open=known.filter(w=>!w).length,share=open?Math.max(36,(total-known.reduce((a,b)=>a+b,0))/open):0;
+    const widths=known.map(w=>w||share),sum=widths.reduce((a,b)=>a+b,0);
+    table.style.width=total+'px';table.style.minWidth='0';
     cols.forEach((c,i)=>{c.style.width=(widths[i]/sum*100)+'%';c.style.minWidth='0';});
   }
   const output=document.getElementById('pages');output.innerHTML='';
   let body;let count=0;let contentOnPage=false;let prefix=[];
-  const newPage=()=>{const page=document.createElement('section');page.className='page';page.setAttribute('aria-label',`Page ${++count}`);body=document.createElement('div');body.className='page-content';page.append(body);output.append(page);contentOnPage=false;prefix=[];measure.replaceChildren();};
+  // Header and footer live in the margins, shrunk to one line so they never touch the text.
+  const edge=(name,text)=>{
+    const line=document.createElement('div');line.className=name;
+    const label=document.createElement('span');label.textContent=text||'';line.append(label);
+    if(text){const probe=line.cloneNode(true);probe.style.cssText='position:absolute;width:max-content;height:auto';measure.append(probe);const room=width-(settings.pageNumbers&&name==='page-footer'?60:0),wide=probe.getBoundingClientRect().width;probe.remove();if(wide>room)line.style.fontSize=`${9*room/wide}pt`;}
+    return line;
+  };
+  const newPage=()=>{const page=document.createElement('section');page.className='page';page.setAttribute('aria-label',`Page ${++count}`);body=document.createElement('div');body.className='page-content';page.append(body);if(settings.header)page.append(edge('page-header',settings.header));if(settings.footer||settings.pageNumbers)page.append(edge('page-footer',settings.footer));output.append(page);contentOnPage=false;prefix=[];measure.replaceChildren();};
   newPage();
   const fits=node=>{const key=[...prefix,blockId(node)].join(',');if(fitCache.has(key))return fitCache.get(key);const clone=node.cloneNode(true);measure.append(clone);const result=measure.getBoundingClientRect().height<=height+0.1;clone.remove();if(fitCache.size>=5000)fitCache.delete(fitCache.keys().next().value);fitCache.set(key,result);return result;};
   const append=node=>{prefix.push(blockId(node));measure.append(node.cloneNode(true));body.append(node);contentOnPage=true;};
@@ -132,5 +142,6 @@ export async function paginate(html,settings) {
     }
   }
   measure.replaceChildren();
+  if(settings.pageNumbers)[...output.children].forEach((page,index)=>{const number=document.createElement('span');number.textContent=`${index+1} / ${count}`;const footer=page.querySelector('.page-footer');if(!settings.footer)footer.replaceChildren(number);else footer.append(number);});
   return {pageCount:count,widthMm:settings.landscape?297:210,heightMm:settings.landscape?210:297};
 }

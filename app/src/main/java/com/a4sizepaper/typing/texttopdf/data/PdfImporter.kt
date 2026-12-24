@@ -2,6 +2,7 @@ package com.a4sizepaper.typing.texttopdf.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.a4sizepaper.typing.texttopdf.pdf.compressPdfImages
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -9,12 +10,7 @@ import android.provider.OpenableColumns
 import com.a4sizepaper.typing.texttopdf.domain.Document
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
-import com.tom_roush.pdfbox.cos.COSName
-import com.tom_roush.pdfbox.pdmodel.PDResources
-import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
-import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
-import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -177,8 +173,9 @@ class PdfImporter(
                             val count = input.read(buffer)
                             if (count < 0) break
                             total += count
-                            if (total % (1024 * 1024) < buffer.size)
+                            if (total % (1024 * 1024) < buffer.size) {
                                 ImportedPdfStore.requireCopySpace(staging)
+                            }
                             output.write(buffer, 0, count)
                         }
                         output.fd.sync()
@@ -195,16 +192,17 @@ class PdfImporter(
     }
 
     /** Explicitly creates a reflowed text document; the original PDF remains untouched. */
-    suspend fun extractText(entry: ImportedPdfEntry): Imported =
+    suspend fun extractText(entry: ImportedPdfEntry): Imported {
+        val current = store.get(entry.id)
+        return extractText(current.file, current.title)
+    }
+
+    suspend fun extractText(file: File, title: String): Imported =
         withContext(Dispatchers.IO) {
-            val current = store.get(entry.id)
-            require(current.pages <= MAX_TEXT_PAGES) {
-                "Text editing supports up to 100 pages. Use Manage pages to save a smaller PDF copy first."
-            }
             val cancellation = currentCoroutineContext()
             initialize()
             try {
-                load(current.file).use { pdf ->
+                load(file).use { pdf ->
                     ensureActive()
                     require(!pdf.isEncrypted) { ENCRYPTED_MESSAGE }
                     require(pdf.currentAccessPermission.canExtractContent()) {
@@ -259,7 +257,7 @@ class PdfImporter(
                     val content = textDocument(text)
                     Imported(
                         Document(
-                            title = "${current.title} (text copy)".take(200),
+                            title = "$title (text copy)".take(200),
                             content = content.toString(),
                         ),
                         listOf(
@@ -315,13 +313,7 @@ class PdfImporter(
                     require(!pdf.isEncrypted) { ENCRYPTED_MESSAGE }
                     require(pdf.currentAccessPermission.canModify()) { "This PDF does not allow changes." }
                     require(pdf.signatureDictionaries.isEmpty()) { "Compressing this PDF would invalidate its signatures." }
-                    val visited = java.util.Collections.newSetFromMap(
-                        java.util.IdentityHashMap<com.tom_roush.pdfbox.cos.COSDictionary, Boolean>()
-                    )
-                    for (page in pdf.pages) {
-                        cancellation.ensureActive()
-                        compressImages(pdf, page.resources, visited, 0) { cancellation.ensureActive() }
-                    }
+                    compressPdfImages(pdf, 0.75f) { cancellation.ensureActive() }
                     FileOutputStream(output).use { stream ->
                         pdf.save(BoundedPdfOutput(stream) { cancellation.ensureActive() })
                         stream.fd.sync()
@@ -338,45 +330,6 @@ class PdfImporter(
             throw IllegalArgumentException(ENCRYPTED_MESSAGE, error)
         } finally {
             source.delete()
-        }
-    }
-
-    private fun compressImages(
-        pdf: PDDocument,
-        resources: PDResources?,
-        visited: MutableSet<com.tom_roush.pdfbox.cos.COSDictionary>,
-        depth: Int,
-        check: () -> Unit,
-    ) {
-        if (depth >= 32 || resources == null || !visited.add(resources.cosObject)) return
-        for (name in resources.xObjectNames.toList()) {
-            check()
-            when (val image = resources.getXObject(name)) {
-                is PDFormXObject -> compressImages(pdf, image.resources, visited, depth + 1, check)
-                is PDImageXObject -> {
-                    val raw = image.cosObject
-                    val filters = raw.filters
-                    if (filters != COSName.DCT_DECODE ||
-                        raw.containsKey(COSName.MASK) || raw.containsKey(COSName.SMASK) ||
-                        raw.containsKey(COSName.DECODE) || image.colorSpace !is PDDeviceRGB ||
-                        image.isStencil || image.width.toLong() * image.height > 12_000_000L ||
-                        maxOf(image.width, image.height) <= 1600
-                    ) continue
-
-                    val bitmap = image.image ?: continue
-                    val scale = 1600f / maxOf(bitmap.width, bitmap.height)
-                    val smaller = Bitmap.createScaledBitmap(
-                        bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
-                        (bitmap.height * scale).toInt().coerceAtLeast(1), true,
-                    )
-                    try {
-                        val jpeg = JPEGFactory.createFromImage(pdf, smaller, 0.75f)
-                        if (jpeg.cosObject.length < raw.length) resources.put(name, jpeg)
-                    } finally {
-                        if (smaller !== bitmap) smaller.recycle()
-                    }
-                }
-            }
         }
     }
 

@@ -15,9 +15,12 @@ internal const val APP_UPDATES_CHANNEL = "app_updates"
 
 internal fun registerForPushUpdates(context: Context) {
     createAppUpdatesChannel(context)
-    val messaging = com.google.firebase.messaging.FirebaseMessaging.getInstance()
-    messaging.isAutoInitEnabled = true
-    messaging.subscribeToTopic(APP_UPDATES_CHANNEL)
+    // Push news is optional; a problem with it must never stop the app from opening.
+    runCatching {
+        val messaging = com.google.firebase.messaging.FirebaseMessaging.getInstance()
+        messaging.isAutoInitEnabled = true
+        messaging.subscribeToTopic(APP_UPDATES_CHANNEL)
+    }.onFailure { Log.w("A4Push", "Push registration unavailable", it) }
 }
 
 internal fun createAppUpdatesChannel(context: Context) {

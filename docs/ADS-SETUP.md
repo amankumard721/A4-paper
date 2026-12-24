@@ -1,10 +1,10 @@
-# Ads setup — A4 Paper Typing 1.7.1 (12)
+# Ads setup — A4 Paper Typing 2.0.5 (18)
 
-Updated 2 November 2026. Package: `com.a4sizepaper.typing.texttopdf`.
+Updated 23 December 2026. Package: `com.a4sizepaper.typing.texttopdf`.
 
 ## Included behavior
 
-Home and Documents have adaptive banner placements. Writing, PDF preview, scanning, import and export do not require watching an ad. No automatic interstitial, app-open or rewarded ads are added. Ad failures leave document functions available.
+Adaptive banners are used on eligible surfaces, including Home, Documents and visible PDF-reader controls. Interstitials can appear when leaving a completed PDF after two eligible transitions and at least five minutes since the last display. On a no-fill response, interstitial loading waits five minutes before retrying. Interstitials can also appear when leaving a finished tool result, under the same two-transition and five-minute limits. On the Pro screen a free user may choose to watch a rewarded ad and use that one Pro tool for 15 minutes; the pass ends when the app process ends. Work continues when an ad is unavailable. Pro disables ad requests and placements.
 
 Dependencies: Google Mobile Ads SDK (legacy) `24.9.0`, Google Meta Audience Network adapter `6.21.0.1`, UMP `4.0.0`. The adapter supplies Meta's SDK transitively. Do not mix the GMA Next-Gen SDK into this dependency graph. This supported GMA 24.x pair matches Meta's tested adapter combination. The newer GMA 25.5.0 artifact contains Kotlin 2.3 metadata and was incompatible with this app's earlier compiler. Kotlin/Compose 2.1.21, KSP 2.1.21-2.0.1 and Hilt 2.56.2 are used with the existing AGP 8.9.1/Gradle 8.12 build. The existing Room 2.6.1 generator is retained with `ksp.useKSP2=false`; switching to KSP2 failed during code generation, so no database-engine or schema migration is introduced for ads. Kotlin's fully tested AGP range for2.1.21 ends at8.7.2; this existing8.9.1 combination is validated by the build checks below rather than claimed as matrix-tested. Google currently lists GMA 24.x as supported, with deprecation 30 June 2027 and sunset 30 June 2028; review that timetable before future releases. [SDK support timetable](https://developers.google.com/admob/android/deprecation). Versions were checked against the [official integration guide](https://developers.google.com/admob/android/mediation/meta).
 
@@ -23,13 +23,13 @@ Google demo units serve Google test ads only: they cannot verify Meta bidding or
 
 ## Release configuration
 
-Release ads are disabled by default. Enabling them requires these Gradle properties:
+The release reads these Gradle properties:
 
 - `adsEnabled=true`
 - `admobAppId`: your Android AdMob application ID (contains `~`)
 - `admobBannerId`: your Android banner ad unit ID (contains `/`)
 
-Supply them through local Gradle properties or matching `-P` arguments. Do not substitute an interstitial unit. No real publisher IDs are included. Debug builds continue using sample IDs. Signing configuration is separate; ads setup supplies no signing keys. Disabled release ads still bundle these SDKs and network permissions; the app does not initialize the ad SDK or request inventory until enabled.
+Set the optional `admobInterstitialId` to the configured production interstitial unit. Set the optional `admobRewardedId` to an AdMob **Rewarded** unit; while it is empty, release builds hide the "Watch an ad" button. Supply the properties through Gradle configuration. Debug builds continue using sample IDs. Signing configuration is separate; ads setup supplies no signing keys. Disabled release ads still bundle these SDKs and network permissions; the app does not initialize the ad SDK or request inventory until enabled.
 
 Complete the account and privacy steps below before enabling release ads. An enabled build alone does not activate accounts or guarantee ad fill.
 
@@ -60,6 +60,6 @@ Before uploading an ads-enabled build:
 
 Play requires accurate ads/privacy declarations and a public privacy-policy page. This implementation does not certify policy or legal compliance. [Play review requirements](https://support.google.com/googleplay/android-developer/answer/9859455)
 
-## Verification status
+## Historical verification for 1.7.1
 
 Debug APK compilation/packaging passed. JVM/Robolectric: 39 tests, 38 passed, 0 failures/errors, 1 skipped Windows symlink test. All 6 new ad-consent gate regressions passed. Final lint passed with 0 errors and 35 warnings. APK signature and 16KB ZIP alignment passed; all 8 native ELF libraries have 16384-byte LOAD alignment. Debug sample IDs and release-disabled BuildConfig were checked. Existing Room schema JSON is byte-for-byte unchanged. Release shrinking/AAB and physical-device ad/consent delivery were not verified. No live account, Meta placement, published publisher consent message, mediation auction or physical-device ad impression has been verified here. The scanner report records checks for version 1.7.0 only.

@@ -1,5 +1,7 @@
 package com.a4sizepaper.typing.texttopdf.ui
 
+import android.app.Activity
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
@@ -7,6 +9,8 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.print.PrintManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -37,7 +41,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -49,6 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.a4sizepaper.typing.texttopdf.billing.ProFeature
 import com.a4sizepaper.typing.texttopdf.pdf.*
 import java.io.File
 import kotlin.math.min
@@ -57,7 +67,19 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-@OptIn(ExperimentalMaterial3Api::class)
+private fun Modifier.revealControls(fraction: Float, slideUp: Boolean = false): Modifier =
+    graphicsLayer { alpha = fraction; clip = true }.layout { measurable, constraints ->
+        val child = measurable.measure(constraints)
+        val height = (child.height * fraction).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(child.width, height) {
+            child.placeRelative(0, if (slideUp) height - child.height else 0)
+        }
+    }
+
+internal const val PDF_MIN_ZOOM = 0.5f
+internal const val PDF_MAX_ZOOM = 5f
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PdfScreen(
     pdf: ExportedPdf,
@@ -66,10 +88,15 @@ fun PdfScreen(
     onActionConsumed: () -> Unit = {},
     onBack: () -> Unit,
     onSavedExit: ((() -> Unit) -> Unit)? = null,
+    completedResult: Boolean = false,
+    readerBanner: @Composable ((Boolean) -> Unit)? = null,
     onEditText: (() -> Unit)? = null,
     onManagePages: (() -> Unit)? = null,
     onAddPages: (() -> Unit)? = null,
     addingPages: Boolean = false,
+    isPro: Boolean = false,
+    canAnnotate: () -> Boolean = { isPro },
+    onRequirePro: (ProFeature) -> Unit = {},
 ) {
     val context = LocalContext.current
     var marking by remember(pdf.file.path) { mutableStateOf(false) }
@@ -82,6 +109,7 @@ fun PdfScreen(
     var savedMarksSnapshot by remember(pdf.file.path) { mutableStateOf(emptyList<PdfMark>()) }
     var savedSinceOpen by rememberSaveable(pdf.file.path) { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
+    var confirmTextEdit by remember(pdf.file.path) { mutableStateOf(false) }
     var focusedReader by rememberSaveable(pdf.file.path) { mutableStateOf(false) }
     val continuous = !marking && !focusedReader
     val exitReader: () -> Unit = {
@@ -90,7 +118,7 @@ fun PdfScreen(
             marking -> marking = false
             focusedReader -> focusedReader = false
             marks != savedMarksSnapshot -> confirmExit = true
-            savedSinceOpen && onSavedExit != null -> onSavedExit(onBack)
+            (savedSinceOpen || completedResult) && onSavedExit != null -> onSavedExit(onBack)
             else -> onBack()
         }
     }
@@ -101,6 +129,15 @@ fun PdfScreen(
     val readerList = key(pdf.file.path) { rememberLazyListState() }
     var textPage by remember(pdf.file.path) { mutableStateOf<Int?>(null) }
     var searchOpen by rememberSaveable(pdf.file.path) { mutableStateOf(false) }
+    var controlsVisible by rememberSaveable(pdf.file.path) { mutableStateOf(true) }
+    val showControls = controlsVisible || marking || searchOpen
+    PdfReaderStatusBar(visible = showControls)
+    val reveal by animateFloatAsState(
+        targetValue = if (showControls) 1f else 0f,
+        animationSpec = tween(durationMillis = if (showControls) 220 else 180),
+        label = "PDF reading controls",
+    )
+    val renderControls = showControls || reveal > 0f
     var query by rememberSaveable(pdf.file.path) { mutableStateOf("") }
     var hits by remember(pdf.file.path) { mutableStateOf(emptyList<PdfSearchHit>()) }
     var hitIndex by remember(pdf.file.path) { mutableIntStateOf(0) }
@@ -145,7 +182,7 @@ fun PdfScreen(
                     try {
                         withContext(Dispatchers.IO) {
                             val out =
-                                context.contentResolver.openOutputStream(uri, "w")
+                                context.contentResolver.openOutputStream(uri, "wt")
                                     ?: error("Cannot open destination")
                             out.use { output ->
                                 if (savedMarks.isEmpty()) pdf.file.inputStream().use { it.copyTo(output) }
@@ -218,7 +255,9 @@ fun PdfScreen(
     LaunchedEffect(pdf.file.path, initialAction) {
         val action = initialAction ?: return@LaunchedEffect
         onActionConsumed()
-        if (action == "sign") marking = true
+        if (action == "sign") {
+            if (canAnnotate()) marking = true else onRequirePro(ProFeature.ANNOTATE_PDF)
+        }
         if (action == "share") sharePdf()
         if (action == "print") {
             runCatching {
@@ -305,7 +344,7 @@ fun PdfScreen(
         return Offset(value.x.coerceIn(-maxX, maxX), value.y.coerceIn(-maxY, maxY))
     }
     fun setZoom(value: Float) {
-        zoom = value.coerceIn(1f, 5f)
+        zoom = value.coerceIn(PDF_MIN_ZOOM, PDF_MAX_ZOOM)
         pan = boundedPan(pan, zoom)
     }
     val zoomInLabel = tr("Zoom in", "ज़ूम बढ़ाएँ")
@@ -323,15 +362,16 @@ fun PdfScreen(
         searching = searchOpen && query.isNotBlank()
         if (!searching) return@LaunchedEffect
         kotlinx.coroutines.delay(250)
-        val pattern = Regex(query.trim().split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) }, RegexOption.IGNORE_CASE)
+        val search = com.a4sizepaper.typing.texttopdf.pdf.PdfPhraseSearch(query)
         val found = mutableListOf<PdfSearchHit>()
+        val loose = mutableListOf<PdfSearchHit>()
         try {
             repeat(pageCount) { index ->
-                val matches = withContext(Dispatchers.Default) {
-                    val text = searchSession.page(index)
-                    pattern.findAll(text.text).map { PdfSearchHit(index, it.range) }.toList()
+                withContext(Dispatchers.Default) {
+                    val text = searchSession.page(index).text
+                    search.exact(text).mapTo(found) { PdfSearchHit(index, it) }
+                    if (found.isEmpty()) search.loose(text).mapTo(loose) { PdfSearchHit(index, it) }
                 }
-                found.addAll(matches)
                 if (hits.isEmpty() && found.isNotEmpty()) hits = found.toList()
             }
         } catch (e: CancellationException) {
@@ -339,12 +379,14 @@ fun PdfScreen(
         } catch (_: Exception) {
             searchError = true
         }
-        hits = found
+        hits = found.ifEmpty { loose }
         searching = false
     }
     BackHandler(onBack = exitReader)
+    BackHandler(enabled = !showControls) { controlsVisible = true }
     BackHandler(enabled = searchOpen) { searchOpen = false; query = "" }
     Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
             if (searchOpen) PdfInlineSearchBar(
                 query = query,
@@ -356,7 +398,11 @@ fun PdfScreen(
                 onClose = { searchOpen = false; query = "" },
                 onPrevious = { if (hits.isNotEmpty()) hitIndex = (hitIndex + hits.size - 1) % hits.size },
                 onNext = { if (hits.isNotEmpty()) hitIndex = (hitIndex + 1) % hits.size },
-            ) else TopAppBar(
+            ) else if (renderControls) AppTopBar(
+                modifier = Modifier.revealControls(reveal, slideUp = true),
+                windowInsets = WindowInsets.statusBarsIgnoringVisibility.only(
+                    WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+                ),
                 title = {
                     Column {
                         Text(
@@ -436,10 +482,9 @@ fun PdfScreen(
                             })
                             if (onEditText != null)
                                 DropdownMenuItem(
-                                    text = {
-                                        Text(tr("Edit text copy", "टेक्स्ट की कॉपी संपादित करें"))
-                                    },
-                                    leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                    text = { Text(tr("Edit PDF text", "PDF टेक्स्ट एडिट करें")) },
+                                    leadingIcon = { Icon(Icons.Rounded.EditNote, null) },
+                                    trailingIcon = if (!isPro) { { ProBadge(compact = true) } } else null,
                                     onClick = {
                                         moreOpen = false
                                         onEditText()
@@ -449,6 +494,7 @@ fun PdfScreen(
                                 DropdownMenuItem(
                                     text = { Text(tr("Manage pages", "पेज व्यवस्थित करें")) },
                                     leadingIcon = { Icon(Icons.Rounded.Dashboard, null) },
+                                    trailingIcon = if (!isPro) { { ProBadge(compact = true) } } else null,
                                     onClick = {
                                         moreOpen = false
                                         onManagePages()
@@ -489,30 +535,61 @@ fun PdfScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (externalReader && !marking) {
-                FloatingActionButton(
+            if (renderControls && (externalReader || onEditText != null) && !marking && !searchOpen) {
+                ExtendedFloatingActionButton(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = reveal
+                        translationY = (1f - reveal) * 12.dp.toPx()
+                    },
                     onClick = {
-                        if (continuous) page = readerList.firstVisibleItemIndex.coerceIn(0, pageCount - 1)
-                        zoom = 1f
-                        pan = Offset.Zero
-                        showMarks = true
-                        eraser = false
-                        marking = true
+                        if (!canAnnotate()) {
+                            onRequirePro(ProFeature.ANNOTATE_PDF)
+                        } else {
+                            if (continuous) page = readerList.firstVisibleItemIndex.coerceIn(0, pageCount - 1)
+                            zoom = 1f
+                            pan = Offset.Zero
+                            showMarks = true
+                            eraser = false
+                            marking = true
+                        }
                     },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     shape = RoundedCornerShape(16.dp),
-                ) {
-                    Icon(Icons.Rounded.Edit, tr("Annotate PDF", "PDF पर लिखें"))
-                }
+                    icon = { Icon(Icons.Rounded.Edit, null) },
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(tr("Annotate", "लिखें / साइन"))
+                            if (!isPro) ProBadge(compact = true)
+                        }
+                    },
+                )
             }
         },
         bottomBar = {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Column(Modifier.fillMaxWidth().revealControls(reveal)) {
             if (marking) {
+                if (onEditText != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (marks == savedMarksSnapshot) onEditText()
+                            else confirmTextEdit = true
+                        },
+                        enabled = !saving && !sharing && !addingPages,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr("Edit text", "टेक्स्ट बदलें"))
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
                         .padding(bottom = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -576,7 +653,7 @@ fun PdfScreen(
                         }
                     }
                 }
-            } else if (!externalReader) Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
+            } else if (renderControls && !externalReader) Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
                 Column {
                     if (onAddPages != null) TextButton(
                         onClick = onAddPages,
@@ -585,7 +662,6 @@ fun PdfScreen(
                     ) { Text(tr("+ Add pages", "+ पेज जोड़ें")) }
                     Row(
                         Modifier.fillMaxWidth()
-                            .navigationBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -627,20 +703,33 @@ fun PdfScreen(
                     }
                 }
             }
+            } // inner controls column
+                if (!isPro && !marking && !searchOpen && initialAction == null &&
+                    !saving && !sharing && !addingPages &&
+                    androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 480
+                ) {
+                    readerBanner?.invoke(showControls)
+                }
+            }
         },
     ) { padding ->
         if (continuous) {
-            PdfContinuousPages(
-                file = pdf.file,
-                pageCount = pageCount,
-                textSession = searchSession,
-                searchHits = hits,
-                activeHit = activeHit,
-                state = readerList,
-                marks = if (showMarks) marks else emptyList(),
-                modifier = Modifier.fillMaxSize().padding(padding),
-            )
-            if (saving || sharing) LinearProgressIndicator(Modifier.fillMaxWidth().padding(padding))
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                PdfContinuousPages(
+                    file = pdf.file,
+                    pageCount = pageCount,
+                    textSession = searchSession,
+                    searchHits = hits,
+                    activeHit = activeHit,
+                    state = readerList,
+                    marks = if (showMarks) marks else emptyList(),
+                    controlsVisible = showControls,
+                    onPageTap = { if (!searchOpen) controlsVisible = !controlsVisible },
+                    onPageScroll = { if (!searchOpen) controlsVisible = false },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (saving || sharing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
         } else Column(
             Modifier.fillMaxSize().padding(padding),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -685,8 +774,9 @@ fun PdfScreen(
                             .pointerInput(pdf.file.path, page, current, marking) {
                                 if (marking) return@pointerInput
                                 detectTapGestures(
+                                    onTap = { controlsVisible = !controlsVisible },
                                     onDoubleTap = { point ->
-                                        val next = if (zoom > 1f) 1f else 2.5f
+                                        val next = if (zoom != 1f) 1f else 2.5f
                                         val center = Offset(size.width / 2f, size.height / 2f)
                                         pan =
                                             boundedPan(
@@ -701,7 +791,8 @@ fun PdfScreen(
                             .pointerInput(pdf.file.path, page, current, marking) {
                                 if (marking) return@pointerInput
                                 detectTransformGestures { centroid, change, scale, _ ->
-                                    val next = (zoom * scale).coerceIn(1f, 5f)
+                                    controlsVisible = false
+                                    val next = (zoom * scale).coerceIn(PDF_MIN_ZOOM, PDF_MAX_ZOOM)
                                     val ratio = next / zoom
                                     val center = Offset(size.width / 2f, size.height / 2f)
                                     pan =
@@ -801,18 +892,6 @@ fun PdfScreen(
                             if (draft.isNotEmpty()) drawMark(PdfMark(page, marker, draft))
                         }
                     }
-                    if (!marking && zoom > 1.01f)
-                        FilledTonalButton(
-                            onClick = {
-                                zoom = 1f
-                                pan = Offset.Zero
-                            },
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
-                        ) {
-                            Icon(Icons.Rounded.FitScreen, resetZoomLabel)
-                            Spacer(Modifier.width(6.dp))
-                            Text(zoomDescription)
-                        }
                 }
                 if (loading)
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -838,8 +917,8 @@ fun PdfScreen(
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            if (renderControls) Row(
+                Modifier.fillMaxWidth().revealControls(reveal).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
@@ -867,15 +946,30 @@ fun PdfScreen(
             if (saving || sharing) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
-    if (confirmExit) AlertDialog(
+    if (confirmTextEdit) SoftDialog(
+        onDismissRequest = { confirmTextEdit = false },
+        title = { Text(tr("Open the text editor?", "टेक्स्ट एडिटर खोलें?")) },
+        text = { Text(tr(
+            "Save a marked PDF copy first if you want to keep your unsaved markings.",
+            "बिना सहेजे निशान रखने हैं तो पहले निशानों वाली PDF कॉपी सहेजें।",
+        )) },
+        confirmButton = { DialogConfirm(onClick = {
+            confirmTextEdit = false
+            onEditText?.invoke()
+        }) { Text(tr("Edit text", "टेक्स्ट बदलें")) } },
+        dismissButton = { DialogCancel(onClick = { confirmTextEdit = false }) {
+            Text(tr("Stay here", "यहीं रहें"))
+        } },
+    )
+    if (confirmExit) SoftDialog(
         onDismissRequest = { confirmExit = false },
         title = { Text(tr("Save changes?", "बदलाव सहेजें?")) },
         text = { Text(tr("Save a copy before leaving to keep your changes.", "बदलाव रखने के लिए जाने से पहले कॉपी सहेजें।")) },
-        confirmButton = { TextButton(onClick = {
+        confirmButton = { DialogConfirm(onClick = {
             confirmExit = false
             save.launch(safeTitle.removeSuffix(".pdf") + "-marked.pdf")
         }) { Text(tr("Save copy", "कॉपी सहेजें")) } },
-        dismissButton = { TextButton(onClick = {
+        dismissButton = { DialogCancel(onClick = {
             confirmExit = false
             marks = savedMarksSnapshot
             if (marking) marking = false else onBack()
@@ -893,7 +987,7 @@ fun PdfScreen(
                 goToOpen = false
             }
         }
-        AlertDialog(
+        SoftDialog(
             onDismissRequest = { goToOpen = false },
             title = { Text(goToLabel) },
             text = {
@@ -913,23 +1007,43 @@ fun PdfScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { go() }, enabled = destination != null) {
+                DialogConfirm(onClick = { go() }, enabled = destination != null) {
                     Text(tr("Go", "जाएँ"))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { goToOpen = false }) { Text(tr("Cancel", "रद्द करें")) }
+                DialogCancel(onClick = { goToOpen = false }) { Text(tr("Cancel", "रद्द करें")) }
             },
         )
     }
     actionError?.let { message ->
-        AlertDialog(
+        SoftDialog(
             onDismissRequest = { actionError = null },
             title = { Text(tr("PDF action failed", "PDF क्रिया विफल")) },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { actionError = null }) { Text(tr("OK", "ठीक है")) }
+                DialogConfirm(onClick = { actionError = null }) { Text(tr("OK", "ठीक है")) }
             },
         )
+    }
+}
+
+@Composable
+private fun PdfReaderStatusBar(visible: Boolean) {
+    val view = LocalView.current
+    val window = remember(view) {
+        generateSequence(view.context) { (it as? ContextWrapper)?.baseContext?.takeUnless { base -> base === it } }
+            .filterIsInstance<Activity>().firstOrNull()?.window
+    } ?: return
+    val statusBars = WindowInsetsCompat.Type.statusBars()
+    val controller = remember(window, view) { WindowCompat.getInsetsController(window, view) }
+    DisposableEffect(window, view) {
+        val wasVisible = ViewCompat.getRootWindowInsets(view)?.isVisible(statusBars) ?: true
+        onDispose {
+            if (wasVisible) controller.show(statusBars) else controller.hide(statusBars)
+        }
+    }
+    LaunchedEffect(controller, visible) {
+        if (visible) controller.show(statusBars) else controller.hide(statusBars)
     }
 }

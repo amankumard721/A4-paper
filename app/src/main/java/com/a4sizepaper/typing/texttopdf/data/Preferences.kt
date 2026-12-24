@@ -16,7 +16,7 @@ private val Context.preferences by preferencesDataStore("preferences")
 
 data class AppPreferences(
     val language: String = "en",
-    val theme: String = "system",
+    val theme: String = "light",
     val onboarded: Boolean = false,
     val autosave: Boolean = true,
     val defaults: PageSettings = PageSettings(),
@@ -39,7 +39,7 @@ class PreferenceRepository @Inject constructor(@ApplicationContext private val c
             .map { p ->
                 AppPreferences(
                     p[language] ?: "en",
-                    p[theme] ?: "system",
+                    p[theme] ?: "light",
                     p[onboarded] ?: false,
                     p[autosave] ?: true,
                     p[defaults]?.let {

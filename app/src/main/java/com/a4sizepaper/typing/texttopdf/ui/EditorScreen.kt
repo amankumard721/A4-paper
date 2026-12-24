@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
@@ -53,6 +55,7 @@ fun EditorScreen(
     review: Boolean,
     importedDocument: Boolean,
     onReview: (Boolean) -> Unit,
+    exportAdSlot: @Composable () -> Unit = {},
 ) {
     A4Theme(
         darkTheme = AppTheme.colors == DarkColors
@@ -68,6 +71,7 @@ fun EditorScreen(
             review,
             importedDocument,
             onReview,
+            exportAdSlot,
         )
     }
 }
@@ -85,6 +89,7 @@ private fun EditorWorkspace(
     review: Boolean,
     importedDocument: Boolean,
     onReview: (Boolean) -> Unit,
+    exportAdSlot: @Composable () -> Unit = {},
 ) {
     val colors = AppTheme.colors
     var exportSheet by remember { mutableStateOf(false) }
@@ -143,6 +148,12 @@ private fun EditorWorkspace(
     var fontFamily by remember { mutableStateOf("Noto Sans") }
     var lineHeight by remember { mutableDoubleStateOf(1.15) }
     var paragraphSpacing by remember { mutableIntStateOf(0) }
+
+    var superscript by remember { mutableStateOf(false) }
+    var subscript by remember { mutableStateOf(false) }
+    var canIndent by remember { mutableStateOf(true) }
+    var canOutdent by remember { mutableStateOf(false) }
+    var painting by remember { mutableStateOf(false) }
 
     // Live Document Metrics
     var wordCount by remember { mutableIntStateOf(0) }
@@ -203,8 +214,15 @@ private fun EditorWorkspace(
             if (uri != null)
                 model.importImage(uri, document.id, signature) { value ->
                     host?.command("image", value)
+                    // The caret is waiting under the picture.
+                    host?.startTyping()
                 }
         }
+
+    val choosePicture: (Boolean) -> Unit = { isSignature ->
+        signature = isSignature
+        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
 
     val finish: () -> Unit = {
         host?.snapshot {
@@ -225,7 +243,13 @@ private fun EditorWorkspace(
     }
 
     BackHandler { if (findOpen) closeFind() else if (review) finish() else showReview() }
+    // Finished pages are shown as real A4 sheets. Searching and imported files use the flowing text.
+    val sheets = review && !findOpen && !importedDocument
     LaunchedEffect(review, ready) { if (ready) host?.setReview(review) }
+    LaunchedEffect(sheets, review, ready) {
+        // Leaving the sheets goes back through review, which stays read-only.
+        if (ready && review) if (sheets) host?.setMode(true) else host?.setReview(true)
+    }
 
     DisposableEffect(lifecycle, host) {
         val screenHost = host
@@ -253,6 +277,13 @@ private fun EditorWorkspace(
 
     LaunchedEffect(dark, ready) { if (ready) host?.setDark(dark) }
 
+    val formatState =
+        EditorFormatState(
+            bold, italic, underline, strike, textColor, highlightColor, alignment, heading,
+            bulletList, orderedList, fontSize, fontFamily, lineHeight, paragraphSpacing,
+            superscript, subscript, canIndent, canOutdent, painting,
+        )
+
     Scaffold(
         modifier = Modifier.imePadding(),
         containerColor = colors.bg,
@@ -268,38 +299,26 @@ private fun EditorWorkspace(
             }
         },
         bottomBar = {
-            if (importedDocument && !review && !findOpen) {
-                Surface(color = colors.cardFooter) {
-                    Column(Modifier.navigationBarsPadding()) {
-                        HorizontalDivider(color = colors.line)
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            FormatToggleButton(Icons.Rounded.FormatBold, bold, ready, tr("Bold", "बोल्ड")) { host?.command("bold") }
-                            FormatToggleButton(Icons.Rounded.FormatItalic, italic, ready, tr("Italic", "इटैलिक")) { host?.command("italic") }
-                            FormatToggleButton(Icons.Rounded.FormatUnderlined, underline, ready, tr("Underline", "रेखांकित")) { host?.command("underline") }
-                            IconButton(onClick = { colorPicker = true }, enabled = ready) {
-                                Icon(Icons.Rounded.FormatColorText, tr("Text color", "टेक्स्ट का रंग"))
-                            }
-                            VerticalDivider(Modifier.height(24.dp), color = colors.line)
-                            IconButton(onClick = { ribbonTab = 1; ribbonOpen = true }, enabled = ready) {
-                                Icon(
-                                    when (alignment) {
-                                        "center" -> Icons.Rounded.FormatAlignCenter
-                                        "right" -> Icons.Rounded.FormatAlignRight
-                                        "justify" -> Icons.Rounded.FormatAlignJustify
-                                        else -> Icons.Rounded.FormatAlignLeft
-                                    },
-                                    tr("Paragraph alignment", "अनुच्छेद का संरेखण"),
-                                )
-                            }
-                            FormatToggleButton(Icons.Rounded.FormatListBulleted, bulletList, ready, tr("Bulleted list", "बुलेट सूची")) {
-                                host?.command("bulletList")
-                            }
-                        }
-                    }
-                }
+            if (!review && !findOpen) {
+                EditorToolbar(
+                    state = formatState,
+                    media = mediaState,
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    enabled = ready,
+                    command = { name, value ->
+                        host?.command(name, value)
+                        if (name == "writeBelow" || name == "writeAbove") host?.startTyping()
+                    },
+                    onMore = { ribbonTab = it; ribbonOpen = true },
+                    onColor = { colorPicker = true },
+                    onPickImage = choosePicture,
+                    onMedia = { mediaOpen = true },
+                    onPage = onSetup,
+                    onFind = { findOpen = true },
+                    onPreview = showReview,
+                    modifier = Modifier.navigationBarsPadding(),
+                )
             } else if (review && !importedDocument) {
                 Surface(color = colors.surface) {
                     Column(Modifier.navigationBarsPadding()) {
@@ -337,8 +356,9 @@ private fun EditorWorkspace(
             }
         },
         topBar = {
-            if (review) {
-                TopAppBar(
+            Crossfade(review, animationSpec = tween(180), label = "editorBar") { reading ->
+            if (reading) {
+                AppTopBar(
                     title = {
                         Column {
                         Text(
@@ -382,7 +402,7 @@ private fun EditorWorkspace(
                         ),
                 )
             } else {
-                Surface(color = colors.surface) {
+                Surface(color = colors.surface, shadowElevation = 1.dp) {
                     Column {
                         // Main Executive Word/Docs App Bar
                         Row(
@@ -393,23 +413,9 @@ private fun EditorWorkspace(
                                     .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // Done Button: Word/Docs checkmark
-                            IconButton(onClick = showReview, enabled = ready) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Rounded.Check,
-                                            contentDescription =
-                                                tr("Done & Preview", "सहेजें और देखें"),
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
+                            // Leaving saves first; the finished pages are one tap away on the right.
+                            IconButton(onClick = { closeFind(); finish() }) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Save and close", "सहेजें और बंद करें"))
                             }
 
                             // Document Title & Auto-Save status
@@ -474,20 +480,26 @@ private fun EditorWorkspace(
                                                     if (isSaved) colors.accentText else colors.muted
                                                 )
                                     )
-                                    Text(
-                                        text = saveLabel,
+                                    AnimatedContent(
+                                        saveLabel,
+                                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                                        label = "saveStatus",
+                                    ) { status -> Text(
+                                        text = status,
+                                        maxLines = 1,
                                         style = MaterialTheme.typography.labelSmall,
                                         color =
                                             if (isSaved) MaterialTheme.colorScheme.onSurfaceVariant
                                             else colors.muted,
-                                    )
+                                    ) }
                                     Text(
                                         "•",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.outline,
                                     )
                                     Text(
-                                        "A4",
+                                        if (wordCount > 0) tr("$wordCount words", "$wordCount शब्द") else "A4",
+                                        maxLines = 1,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -497,7 +509,7 @@ private fun EditorWorkspace(
                             if (renaming) {
                                 var value by remember { mutableStateOf(document.title) }
                                 val fallbackTitle = tr("Untitled document", "नया दस्तावेज़")
-                                AlertDialog(
+                                SoftDialog(
                                     onDismissRequest = { renaming = false },
                                     title = { Text(tr("Rename document", "नाम बदलें")) },
                                     text = {
@@ -512,7 +524,7 @@ private fun EditorWorkspace(
                                         )
                                     },
                                     confirmButton = {
-                                        TextButton(
+                                        DialogConfirm(
                                             onClick = {
                                                 model.title(value.trim().ifBlank { fallbackTitle })
                                                 renaming = false
@@ -522,23 +534,27 @@ private fun EditorWorkspace(
                                         }
                                     },
                                     dismissButton = {
-                                        TextButton(onClick = { renaming = false }) {
+                                        DialogCancel(onClick = { renaming = false }) {
                                             Text(tr("Cancel", "रद्द करें"))
                                         }
                                     },
                                 )
                             }
 
+                            IconButton(onClick = showReview, enabled = ready && !exporting) {
+                                Icon(Icons.Outlined.Visibility, tr("See finished pages", "तैयार पेज देखें"))
+                            }
                             Button(
                                 onClick = { exportSheet = true },
                                 enabled = ready && !exporting && !preparingExport,
+                                shape = RoundedCornerShape(14.dp),
                                 colors =
                                     ButtonDefaults.buttonColors(
                                         containerColor = colors.accent,
                                         contentColor = colors.onAccent,
                                     ),
                                 contentPadding = PaddingValues(horizontal = 14.dp),
-                                modifier = Modifier.heightIn(min = 48.dp),
+                                modifier = Modifier.heightIn(min = 44.dp),
                             ) {
                                 Icon(Icons.Rounded.PictureAsPdf, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -558,6 +574,7 @@ private fun EditorWorkspace(
                         }
                     }
                 }
+            }
             }
         },
     ) { padding ->
@@ -597,75 +614,10 @@ private fun EditorWorkspace(
                     enabled = ready,
                     editable = !review,
                 )
-            if (!review && !findOpen) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 2.dp,
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(
-                            onClick = {
-                                ribbonTab = 0
-                                ribbonOpen = true
-                            },
-                            enabled = ready,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                        ) {
-                            Text(tr("Format", "फ़ॉर्मैट"))
-                        }
-                        TextButton(
-                            onClick = {
-                                ribbonTab = 2
-                                ribbonOpen = true
-                            },
-                            enabled = ready,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                        ) {
-                            Text(tr("Insert", "जोड़ें"))
-                        }
-                        TextButton(onClick = onSetup, enabled = ready) { Text(tr("Page", "पेज")) }
-                        VerticalDivider(
-                            Modifier.height(24.dp).padding(horizontal = 4.dp),
-                            color = colors.line,
-                        )
-                        // Undo Button
-                        IconButton(
-                            onClick = { host?.command("undo") },
-                            enabled = ready && canUndo,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.Undo,
-                                contentDescription = tr("Undo", "पहले जैसा"),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-
-                        // Redo Button
-                        IconButton(
-                            onClick = { host?.command("redo") },
-                            enabled = ready && canRedo,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.Redo,
-                                contentDescription = tr("Redo", "फिर से"),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider(color = colors.line)
-            }
             // Document Writing Canvas (Pure white, true A4 layout)
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                val paperAlpha by animateFloatAsState(if (ready) 1f else 0f, tween(220), label = "paperIn")
+                androidx.compose.animation.AnimatedVisibility(!ready, enter = EnterTransition.None, exit = fadeOut(tween(220))) { PaperSkeleton() }
                 AndroidView(
                     factory = { ctx ->
                         EditorHost(ctx) { message ->
@@ -696,7 +648,13 @@ private fun EditorWorkspace(
                                                 imageAlign =
                                                     message.optString("imageAlign", "left"),
                                                 border = message.optInt("cellBorder", 1),
+                                                cellFill = message.optString("cellFill"),
                                             )
+                                        superscript = message.optBoolean("superscript")
+                                        subscript = message.optBoolean("subscript")
+                                        canIndent = message.optBoolean("canIndent", true)
+                                        canOutdent = message.optBoolean("canOutdent")
+                                        painting = message.optBoolean("painting")
                                         canUndo = message.optBoolean("canUndo")
                                         canRedo = message.optBoolean("canRedo")
                                         textColor = message.optString("color", "#111827")
@@ -751,41 +709,18 @@ private fun EditorWorkspace(
                                         ribbonOpen = true
                                     }
                                 }
+                                it.setDesk(dark)
                                 it.load(document, prefs.language, dark)
                             }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = paperAlpha },
                     onRelease = {
                         it.dispose()
                         host = null
                     },
                 )
-                if (!ready) CircularProgressIndicator(Modifier.align(Alignment.Center))
             }
 
-            if (!review && !findOpen && (mediaState.image || mediaState.table)) {
-                Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (mediaState.table) Icons.Rounded.GridOn else Icons.Rounded.Photo,
-                            null,
-                            Modifier.size(20.dp),
-                        )
-                        Text(
-                            if (mediaState.table) tr("Table selected", "टेबल चुनी गई")
-                            else tr("Image selected", "चित्र चुना गया"),
-                            Modifier.weight(1f).padding(horizontal = 8.dp),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        TextButton(onClick = { mediaOpen = true }, enabled = ready) {
-                            Text(tr("Adjust", "बदलें"))
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -830,6 +765,7 @@ private fun EditorWorkspace(
             busy = preparingExport || exporting,
             onDismiss = { if (!preparingExport) exportSheet = false },
             onExport = requestExport,
+            adSlot = exportAdSlot,
         )
     }
 
@@ -858,31 +794,13 @@ private fun EditorWorkspace(
     if (ribbonOpen) {
         EditorToolsSheet(
             state =
-                EditorFormatState(
-                    bold,
-                    italic,
-                    underline,
-                    strike,
-                    textColor,
-                    highlightColor,
-                    alignment,
-                    heading,
-                    bulletList,
-                    orderedList,
-                    fontSize,
-                    fontFamily,
-                    lineHeight,
-                    paragraphSpacing,
-                ),
+                formatState,
             initialTab = ribbonTab,
             onDismiss = { ribbonOpen = false },
             command = { name, value -> host?.command(name, value) },
             onPickImage = { isSig ->
-                signature = isSig
                 ribbonOpen = false
-                pickImage.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
+                choosePicture(isSig)
             },
             onTable = {
                 ribbonOpen = false
@@ -908,41 +826,10 @@ private fun EditorWorkspace(
             onDismiss = { mediaOpen = false },
             command = { name, value -> host?.command(name, value) },
             pick = { isSig ->
-                signature = isSig
                 mediaOpen = false
-                pickImage.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
+                choosePicture(isSig)
             },
         )
-}
-
-@Composable
-private fun FormatToggleButton(
-    icon: ImageVector,
-    active: Boolean,
-    enabled: Boolean,
-    description: String,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(8.dp),
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        modifier = Modifier.size(48.dp).semantics { selected = active },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                icon,
-                contentDescription = description,
-                tint =
-                    if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-    }
 }
 
 @Composable
@@ -1058,7 +945,7 @@ private fun DocumentStatsDialog(
     paragraphCount: Int,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    SoftDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(
@@ -1076,6 +963,6 @@ private fun DocumentStatsDialog(
                 paragraphCount = paragraphCount,
             )
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("Close", "बंद करें")) } },
+        confirmButton = { DialogConfirm(onClick = onDismiss) { Text(tr("Close", "बंद करें")) } },
     )
 }

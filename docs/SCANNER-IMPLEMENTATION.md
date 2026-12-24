@@ -2,7 +2,9 @@
 
 Prepared 1 November 2026. Historical scanner verification for version 1.7.0; updated 2 November 2026 to record source placement and the subsequent ads change.
 
-## User flow
+Current releases use the in-app CameraX flow described in [Scanner suite](SCANNER-SUITE.md).
+
+## Historical user flow
 
 Home now has a distinct Scan to PDF card with a paper preview and Scan pages button. The scanner landing page gives a prominent scan action, four short steps and a way to open an existing PDF. Capture uses Google ML Kit Document Scanner full mode: camera or gallery, page-edge adjustment, rotation/filters/cleanup and up to 50 pages in one scan. SDK UI capabilities depend on the delivered Google Play services module.
 

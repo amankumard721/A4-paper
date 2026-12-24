@@ -16,11 +16,14 @@ class ImportFormatTest {
     @Test fun wrongExtensionCannotBypassValidationWithProviderMime() {
         assertThrows(IllegalStateException::class.java) { ImportFormat.resolve("photo.jpg", ImportFormat.EXCEL.mimeTypes.first(), ImportFormat.EXCEL) }
     }
-    @Test fun legacyWordGivesExplicitConversionMessage() {
-        val error = assertThrows(IllegalStateException::class.java) { ImportFormat.resolve("letter.doc", "application/msword") }
-        assertTrue(error.message.orEmpty().contains(".docx"))
+    @Test fun legacyWordAndExcelResolveWithFileManagerTypes() {
+        assertEquals(ImportFormat.WORD, ImportFormat.resolve("letter.DOC", "application/octet-stream"))
+        assertEquals(ImportFormat.WORD, ImportFormat.resolve("", "application/msword"))
+        assertEquals(ImportFormat.EXCEL, ImportFormat.resolve("", "application/x-msexcel"))
     }
     @Test fun namelessProviderUsesSpecificMime() {
         assertEquals(ImportFormat.WORD, ImportFormat.resolve("", ImportFormat.WORD.mimeTypes.first(), ImportFormat.WORD))
+        assertEquals(ImportFormat.WORD, ImportFormat.resolve("Document", "application/octet-stream", fallbackMime = "application/x-msword"))
+        assertThrows(IllegalStateException::class.java) { ImportFormat.resolve("photo.jpg", null, fallbackMime = "application/docx") }
     }
 }

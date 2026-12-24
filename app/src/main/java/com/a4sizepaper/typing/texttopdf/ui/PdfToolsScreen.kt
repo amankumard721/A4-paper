@@ -23,12 +23,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private data class PdfTool(val title: String, val detail: String, val icon: ImageVector, val open: () -> Unit)
+private data class PdfTool(
+    val title: String,
+    val detail: String,
+    val icon: ImageVector,
+    val pro: Boolean = false,
+    val open: () -> Unit,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PdfToolsScreen(
     busy: Boolean,
+    isPro: Boolean = false,
     onBack: () -> Unit,
     onOpenPdf: () -> Unit,
     onSplit: () -> Unit,
@@ -45,28 +52,29 @@ internal fun PdfToolsScreen(
     val entrance = remember { Animatable(0f) }
     LaunchedEffect(Unit) { entrance.animateTo(1f, tween(240)) }
     val pageTools = listOf(
-        PdfTool(tr("Merge PDF", "PDF जोड़ें"), tr("Combine multiple PDFs in the order you choose.", "कई PDF को अपने चुने हुए क्रम में जोड़ें।"), Icons.Rounded.MergeType, onMerge),
-        PdfTool(tr("Split PDF", "PDF बाँटें"), tr("Save selected pages as a separate PDF.", "चुने हुए पेज अलग PDF में सहेजें।"), Icons.Rounded.ContentCut, onSplit),
-        PdfTool(tr("Remove pages", "पेज हटाएँ"), tr("Choose pages to omit from a new copy.", "नई कॉपी से हटाने वाले पेज चुनें।"), Icons.Rounded.DeleteOutline, onRemove),
-        PdfTool(tr("Manage PDF pages", "PDF पेज व्यवस्थित करें"), tr("Open a PDF to extract, reorder or rotate pages.", "पेज निकालने, क्रम बदलने या घुमाने के लिए PDF खोलें।"), Icons.Rounded.PictureAsPdf, onOpenPdf),
-        PdfTool(tr("Scan to PDF", "स्कैन से PDF"), tr("Capture and crop pages with your camera.", "कैमरे से पेज स्कैन और क्रॉप करें।"), Icons.Rounded.DocumentScanner, onScan),
+        PdfTool(tr("Merge PDF", "PDF जोड़ें"), tr("Combine multiple PDFs in the order you choose.", "कई PDF को अपने चुने हुए क्रम में जोड़ें।"), Icons.Rounded.MergeType, pro = true, open = onMerge),
+        PdfTool(tr("Split PDF", "PDF बाँटें"), tr("Save selected pages as a separate PDF.", "चुने हुए पेज अलग PDF में सहेजें।"), Icons.Rounded.ContentCut, pro = true, open = onSplit),
+        PdfTool(tr("Remove pages", "पेज हटाएँ"), tr("Choose pages to omit from a new copy.", "नई कॉपी से हटाने वाले पेज चुनें।"), Icons.Rounded.DeleteOutline, pro = true, open = onRemove),
+        PdfTool(tr("Manage PDF pages", "PDF पेज व्यवस्थित करें"), tr("Open a PDF to extract, reorder or rotate pages.", "पेज निकालने, क्रम बदलने या घुमाने के लिए PDF खोलें।"), Icons.Rounded.PictureAsPdf, pro = true, open = onOpenPdf),
+        PdfTool(tr("Scan to PDF", "स्कैन से PDF"), tr("Capture and crop pages with your camera.", "कैमरे से पेज स्कैन और क्रॉप करें।"), Icons.Rounded.DocumentScanner, pro = false, open = onScan),
     )
     val conversions = listOf(
-        PdfTool(tr("Word to PDF", "Word से PDF"), tr("Open a DOCX, review it and save as PDF.", "DOCX खोलें, देखें और PDF में सहेजें।"), Icons.Rounded.Description, onWord),
-        PdfTool(tr("Excel to PDF", "Excel से PDF"), tr("Open a spreadsheet and review it before export.", "स्प्रेडशीट खोलें और PDF बनाने से पहले देखें।"), Icons.Rounded.TableChart, onExcel),
-        PdfTool(tr("Image to PDF", "चित्र से PDF"), tr("Choose a photo and place it on an A4 page.", "फ़ोटो चुनें और A4 पेज पर रखें।"), Icons.Rounded.Image, onImage),
+        PdfTool(tr("Word to PDF", "Word से PDF"), tr("Open a DOCX, review it and save as PDF.", "DOCX खोलें, देखें और PDF में सहेजें।"), Icons.Rounded.Description, pro = false, open = onWord),
+        PdfTool(tr("Excel to PDF", "Excel से PDF"), tr("Open a spreadsheet and review it before export.", "स्प्रेडशीट खोलें और PDF बनाने से पहले देखें।"), Icons.Rounded.TableChart, pro = false, open = onExcel),
+        PdfTool(tr("Image to PDF", "चित्र से PDF"), tr("Choose a photo and place it on an A4 page.", "फ़ोटो चुनें और A4 पेज पर रखें।"), Icons.Rounded.Image, pro = false, open = onImage),
     )
     val compress = PdfTool(
         tr("Compress PDF", "PDF का आकार घटाएँ"),
         tr("Reduce large photos while keeping text selectable.", "बड़ी फ़ोटो का आकार घटाएँ और टेक्स्ट चुनने योग्य रखें।"),
         Icons.Rounded.Compress,
-        onCompress,
+        pro = true,
+        open = onCompress,
     )
     BackHandler(onBack = onBack)
     Scaffold(
         containerColor = colors.bg,
         topBar = {
-            TopAppBar(
+            AppTopBar(
                 title = { Text(tr("PDF tools", "PDF टूल्स"), fontWeight = FontWeight.Bold) },
                 navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Back", "वापस")) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface, titleContentColor = colors.ink),
@@ -94,13 +102,13 @@ internal fun PdfToolsScreen(
                 }
             }
             item { Text(tr("Organize & scan", "व्यवस्थित करें और स्कैन करें"), style = MaterialTheme.typography.titleMedium, color = colors.ink) }
-            items(pageTools) { PdfToolRow(it, !busy) }
-            if (!busy) item(key = "pdf-tools-ad") { banner() }
+            items(pageTools) { PdfToolRow(it, !busy, showPro = it.pro && !isPro) }
+            if (!busy && !isPro) item(key = "pdf-tools-ad") { banner() }
             item { Text(tr("Optimize PDF", "PDF का आकार घटाएँ"), style = MaterialTheme.typography.titleMedium, color = colors.ink) }
-            item { PdfToolRow(compress, !busy) }
+            item { PdfToolRow(compress, !busy, showPro = compress.pro && !isPro) }
             item { Text(tr("Convert to PDF", "PDF में बदलें"), style = MaterialTheme.typography.titleMedium, color = colors.ink) }
-            items(conversions) { PdfToolRow(it, !busy) }
-            if (!busy) item(key = "pdf-tools-end-ad") {
+            items(conversions) { PdfToolRow(it, !busy, showPro = it.pro && !isPro) }
+            if (!busy && !isPro) item(key = "pdf-tools-end-ad") {
                 Box(Modifier.padding(top = 16.dp, bottom = 24.dp)) { banner() }
             }
         }
@@ -108,7 +116,7 @@ internal fun PdfToolsScreen(
 }
 
 @Composable
-private fun PdfToolRow(tool: PdfTool, enabled: Boolean) {
+private fun PdfToolRow(tool: PdfTool, enabled: Boolean, showPro: Boolean = false) {
     val colors = AppTheme.colors
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
@@ -127,7 +135,13 @@ private fun PdfToolRow(tool: PdfTool, enabled: Boolean) {
                 Icon(tool.icon, null, Modifier.padding(12.dp).size(22.dp), tint = colors.accentText)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(tool.title, color = colors.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(tool.title, color = colors.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (showPro) ProBadge(compact = true)
+                }
                 Text(tool.detail, color = colors.muted, style = MaterialTheme.typography.bodySmall)
             }
             Icon(Icons.Rounded.ChevronRight, null, tint = colors.accentText)
@@ -159,7 +173,7 @@ internal fun PdfMergeDialog(
         next.add(to, next.removeAt(from))
         onOrder(next)
     }
-    AlertDialog(
+    SoftDialog(
         onDismissRequest = onDismiss,
         title = { Text(tr("Arrange PDFs", "PDF का क्रम तय करें")) },
         text = {
@@ -177,7 +191,7 @@ internal fun PdfMergeDialog(
                 }
             }
         },
-        confirmButton = { Button(onClick = onMerge) { Text(tr("Merge PDFs", "PDF जोड़ें")) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "रद्द करें")) } },
+        confirmButton = { DialogConfirm(onClick = onMerge) { Text(tr("Merge PDFs", "PDF जोड़ें")) } },
+        dismissButton = { DialogCancel(onClick = onDismiss) { Text(tr("Cancel", "रद्द करें")) } },
     )
 }

@@ -14,15 +14,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 internal data class PdfRasterSize(val width: Int, val height: Int, val scale: Float)
 
 /** Keep native bitmap allocations bounded independently of PDF paper dimensions. */
 internal fun pdfRasterSize(width: Int, height: Int, requestedWidth: Int): PdfRasterSize {
     require(width > 0 && height > 0) { "Invalid PDF page size." }
-    val scale = minOf(requestedWidth.coerceIn(1, 1600).toDouble() / width, 2400.0 / height)
+    val scale = minOf(
+        requestedWidth.coerceIn(1, 2400).toDouble() / width,
+        2400.0 / height,
+        sqrt(3_800_000.0 / (width.toDouble() * height)),
+    )
     return PdfRasterSize(
-        (width * scale).roundToInt().coerceIn(1, 1600),
+        (width * scale).roundToInt().coerceIn(1, 2400),
         (height * scale).roundToInt().coerceIn(1, 2400),
         scale.toFloat(),
     )
@@ -39,7 +44,7 @@ internal class PdfRenderSession(file: File) {
         throw error
     }
     private var closed = false
-    private val cache = object : LruCache<String, RenderedPdfPage>(12 * 1024 * 1024) {
+    private val cache = object : LruCache<String, RenderedPdfPage>(pageCacheBytes()) {
         override fun sizeOf(key: String, value: RenderedPdfPage) = value.bitmap.allocationByteCount
     }
 

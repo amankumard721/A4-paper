@@ -1,0 +1,181 @@
+package com.a4sizepaper.typing.texttopdf.domain
+
+/** A common real case of a template. Choosing it writes the whole letter; only names and dates are left to fill. */
+class TemplateSituation(private val en: String, private val hi: String, private vararg val texts: Text) {
+    class Text(val key: String, val en: String, val hi: String)
+
+    fun label(hindi: Boolean) = if (hindi) hi else en
+
+    val keys get() = texts.map { it.key }.toSet()
+
+    fun values(hindi: Boolean) = texts.associate { it.key to if (hindi) it.hi else it.en }
+}
+
+private fun of(en: String, hi: String, vararg texts: TemplateSituation.Text) = TemplateSituation(en, hi, *texts)
+
+private fun v(key: String, en: String, hi: String) = TemplateSituation.Text(key, en, hi)
+
+internal val templateSituations: Map<String, List<TemplateSituation>> = mapOf(
+    "formal" to listOf(
+        of("Certificate not received", "प्रमाण पत्र नहीं मिला",
+            v("subject", "Delay in issue of certificate", "प्रमाण पत्र जारी होने में विलंब"),
+            v("request", "I applied for a certificate at your office and submitted all the required documents. The normal time has passed, but the certificate has not been issued to me. I need it urgently for official work.", "मैंने आपके कार्यालय में प्रमाण पत्र के लिए आवेदन किया था और सभी आवश्यक दस्तावेज़ जमा कर दिए थे। निर्धारित समय बीत जाने के बाद भी मुझे प्रमाण पत्र प्राप्त नहीं हुआ है। सरकारी कार्य के लिए मुझे इसकी तत्काल आवश्यकता है।"),
+            v("prayer", "kindly look into the status of my application and have the certificate issued at the earliest", "मेरे आवेदन की स्थिति की जाँच कराकर प्रमाण पत्र शीघ्र जारी करने की कृपा करें")),
+        of("Correction in a record", "रिकॉर्ड में सुधार",
+            v("subject", "Request for correction in my record", "अभिलेख में त्रुटि सुधार हेतु"),
+            v("request", "Some of my details have been entered incorrectly in the records of your office. This is causing difficulty in my other official work. Copies of the documents that show the correct details are enclosed.", "आपके कार्यालय के अभिलेख में मेरी कुछ जानकारी त्रुटिवश गलत दर्ज हो गई है, जिससे अन्य सरकारी कार्यों में कठिनाई हो रही है। सही जानकारी से संबंधित दस्तावेज़ों की प्रतियाँ इस पत्र के साथ संलग्न हैं।"),
+            v("prayer", "kindly correct the record on the basis of the enclosed documents and inform me", "संलग्न दस्तावेज़ों के आधार पर अभिलेख में सुधार कराकर मुझे सूचित करने की कृपा करें")),
+        of("Road or water problem", "सड़क या पानी की समस्या",
+            v("subject", "Damaged road and irregular water supply in our area", "क्षेत्र में खराब सड़क एवं अनियमित जलापूर्ति"),
+            v("request", "The road in our area is badly damaged and the water supply is irregular. Children, elderly people and patients face the greatest difficulty, and there is a constant risk of accidents.", "हमारे क्षेत्र की सड़क अत्यंत क्षतिग्रस्त है और जलापूर्ति भी नियमित नहीं है। इससे बच्चों, बुज़ुर्गों और मरीज़ों को सबसे अधिक कठिनाई होती है तथा दुर्घटना की आशंका बनी रहती है।"),
+            v("prayer", "kindly have the area inspected and order the repair of the road and a regular water supply", "क्षेत्र का निरीक्षण कराकर सड़क की मरम्मत एवं नियमित जलापूर्ति के लिए आवश्यक आदेश देने की कृपा करें")),
+    ),
+    "school" to listOf(
+        of("Illness", "बीमारी",
+            v("reason", "I have had a high fever since last night, and the doctor has advised me complete rest.", "मुझे कल रात से तेज़ बुखार है और चिकित्सक ने पूर्ण विश्राम की सलाह दी है।")),
+        of("Wedding in the family", "परिवार में शादी",
+            v("reason", "There is a wedding in my family, and I have to go out of town with my parents to attend it.", "मेरे परिवार में विवाह समारोह है, जिसमें सम्मिलित होने के लिए मुझे अपने माता-पिता के साथ शहर से बाहर जाना है।")),
+        of("Urgent work at home", "घर पर ज़रूरी काम",
+            v("reason", "There is some urgent and unavoidable work at my home, and my presence there is necessary.", "मेरे घर पर एक अत्यंत आवश्यक कार्य आ गया है, जिसमें मेरी उपस्थिति अनिवार्य है।")),
+        of("Death in the family", "परिवार में शोक",
+            v("reason", "I regret to inform you that a close member of my family has passed away, and I have to be with my family for the last rites.", "अत्यंत दुख के साथ सूचित करना है कि मेरे परिवार के एक निकट सदस्य का निधन हो गया है और अंतिम संस्कार में मुझे परिवार के साथ रहना है।")),
+    ),
+    "college" to listOf(
+        of("Illness", "बीमारी",
+            v("reason", "I have been unwell for the past two days and the doctor has advised me to take medicine and rest. I can submit the medical certificate when I return.", "पिछले दो दिनों से मेरा स्वास्थ्य ठीक नहीं है और चिकित्सक ने उपचार के साथ विश्राम की सलाह दी है। लौटने पर चिकित्सा प्रमाण पत्र प्रस्तुत कर दिया जाएगा।")),
+        of("Exam or interview", "परीक्षा या इंटरव्यू",
+            v("reason", "I have to appear in a competitive examination / interview in another city on these dates. A copy of the admit card is enclosed.", "इन तिथियों में मुझे दूसरे शहर में प्रतियोगी परीक्षा / साक्षात्कार में सम्मिलित होना है। प्रवेश पत्र की प्रति संलग्न है।")),
+        of("Family function", "पारिवारिक कार्यक्रम",
+            v("reason", "There is an important function in my family at my home town, and I have to be present there.", "मेरे गृहनगर में एक महत्वपूर्ण पारिवारिक कार्यक्रम है, जिसमें मेरी उपस्थिति आवश्यक है।")),
+    ),
+    "assignment" to listOf(
+        of("Assignment", "असाइनमेंट", v("kind", "ASSIGNMENT", "असाइनमेंट")),
+        of("Project report", "प्रोजेक्ट रिपोर्ट", v("kind", "PROJECT REPORT", "परियोजना रिपोर्ट")),
+        of("Practical file", "प्रैक्टिकल फ़ाइल", v("kind", "PRACTICAL FILE", "प्रायोगिक फ़ाइल")),
+    ),
+    "bank" to listOf(
+        of("ATM card lost", "ATM कार्ड खो गया",
+            v("subject", "Blocking of lost ATM card and issue of a new card", "खोए हुए ATM कार्ड को बंद करने एवं नया कार्ड जारी करने हेतु"),
+            v("request", "My ATM card linked to this account has been lost. To prevent any misuse, kindly block the card immediately and issue me a new one. I agree to pay the charges as per the rules of the bank.", "इस खाते से जुड़ा मेरा ATM कार्ड कहीं खो गया है। दुरुपयोग से बचने के लिए कृपया पुराने कार्ड को तत्काल बंद कर मुझे नया कार्ड जारी करने की कृपा करें। बैंक के नियमानुसार देय शुल्क मुझे स्वीकार है।")),
+        of("Change mobile number", "मोबाइल नंबर बदलना",
+            v("subject", "Change of registered mobile number", "पंजीकृत मोबाइल नंबर बदलने हेतु"),
+            v("request", "The mobile number registered with this account is no longer in use, so I am not receiving messages and OTPs. Kindly register the mobile number written below my signature. A copy of my identity proof is enclosed.", "इस खाते में पंजीकृत मोबाइल नंबर अब उपयोग में नहीं है, जिससे मुझे संदेश एवं OTP प्राप्त नहीं हो रहे हैं। कृपया हस्ताक्षर के नीचे लिखा मोबाइल नंबर खाते में दर्ज करने की कृपा करें। पहचान पत्र की प्रति संलग्न है।")),
+        of("New cheque book", "नई चेकबुक",
+            v("subject", "Request for a new cheque book", "नई चेकबुक जारी करने हेतु"),
+            v("request", "All the leaves of my present cheque book have been used. Kindly issue me a new cheque book for this account.", "मेरी वर्तमान चेकबुक के सभी पन्ने समाप्त हो चुके हैं। कृपया इस खाते के लिए नई चेकबुक जारी करने की कृपा करें।")),
+        of("Passbook lost", "पासबुक खो गई",
+            v("subject", "Issue of a duplicate passbook", "डुप्लीकेट पासबुक जारी करने हेतु"),
+            v("request", "The passbook of this account has been misplaced and could not be found in spite of a careful search. Kindly issue me a duplicate passbook with the entries updated.", "इस खाते की पासबुक कहीं खो गई है और बहुत खोजने पर भी नहीं मिली। कृपया मुझे अद्यतन प्रविष्टियों सहित डुप्लीकेट पासबुक जारी करने की कृपा करें।")),
+        of("Close the account", "खाता बंद करना",
+            v("subject", "Request to close my account", "बचत खाता बंद करने हेतु"),
+            v("request", "I no longer need this account and wish to close it. Kindly close the account after paying me the remaining balance. The passbook, ATM card and unused cheque leaves are being returned with this letter.", "अब मुझे इस खाते की आवश्यकता नहीं है और मैं इसे बंद कराने का निवेदन करता / करती हूँ। कृपया शेष राशि का भुगतान कर खाता बंद करने की कृपा करें। पासबुक, ATM कार्ड एवं शेष चेक इस पत्र के साथ लौटाए जा रहे हैं।")),
+    ),
+    "electricity" to listOf(
+        of("No supply", "बिजली नहीं आ रही",
+            v("problem", "failure of electricity supply", "विद्युत आपूर्ति बाधित रहने"),
+            v("details", "The supply is cut for many hours every day without any notice. Drinking water, household work and the children's studies are badly affected. I have complained by phone, but there has been no permanent solution.", "प्रतिदिन बिना सूचना के कई घंटों तक बिजली बंद रहती है। इससे पेयजल, घरेलू कार्य और बच्चों की पढ़ाई पर बुरा असर पड़ रहा है। फ़ोन पर शिकायत करने के बाद भी स्थायी समाधान नहीं हुआ है।")),
+        of("Wrong bill", "बिल ज़्यादा या गलत",
+            v("problem", "incorrect electricity bill", "गलत बिजली बिल"),
+            v("details", "The bill I have received is much higher than my usual consumption, and the reading printed on it does not match the reading on the meter. A copy of the bill and a photograph of the meter are enclosed.", "मुझे प्राप्त बिल मेरी सामान्य खपत से बहुत अधिक है और उसमें छपी रीडिंग मीटर की वास्तविक रीडिंग से मेल नहीं खाती। बिल की प्रति एवं मीटर का फ़ोटो संलग्न है।")),
+        of("Meter fault", "मीटर खराब",
+            v("problem", "faulty electricity meter", "विद्युत मीटर खराब होने"),
+            v("details", "The electricity meter at my premises is not working properly and does not show the correct reading. I request that it be tested and replaced if required, so that I receive correct bills.", "मेरे परिसर में लगा विद्युत मीटर ठीक से काम नहीं कर रहा है और सही रीडिंग नहीं दिखाता। निवेदन है कि मीटर की जाँच कराकर आवश्यकता होने पर उसे बदला जाए, ताकि बिल सही आए।")),
+        of("Low voltage", "कम वोल्टेज",
+            v("problem", "low and unstable voltage", "कम एवं अस्थिर वोल्टेज"),
+            v("details", "The voltage remains very low, especially in the evening, and it changes suddenly. Household appliances do not work and may be damaged. Other houses in the area have the same problem.", "विशेष रूप से शाम के समय वोल्टेज बहुत कम रहता है और अचानक घटता-बढ़ता है। इससे घरेलू उपकरण काम नहीं करते और उनके खराब होने की आशंका रहती है। आसपास के अन्य घरों में भी यही समस्या है।")),
+    ),
+    "office" to listOf(
+        of("Request for payment", "भुगतान का अनुरोध",
+            v("subject", "Reminder for pending payment", "लंबित भुगतान हेतु स्मरण पत्र"),
+            v("message", "This is with reference to our bill sent to you earlier. According to our records, the payment is still pending although the due date has passed.\nWe request you to release the payment within seven days. If it has already been made, kindly share the transaction details so that we can update our records.", "कृपया आपको पूर्व में भेजे गए हमारे बिल का संदर्भ लें। हमारे अभिलेख के अनुसार देय तिथि बीत जाने के बाद भी भुगतान अभी तक प्राप्त नहीं हुआ है।\nअनुरोध है कि सात दिनों के भीतर भुगतान करने की कृपा करें। यदि भुगतान किया जा चुका है, तो लेन-देन का विवरण भेज दें ताकि हम अपना अभिलेख अद्यतन कर सकें।")),
+        of("Invitation to a meeting", "बैठक का निमंत्रण",
+            v("subject", "Invitation to a business meeting", "व्यावसायिक बैठक हेतु आमंत्रण"),
+            v("message", "We would like to invite you to a meeting at our office to discuss our ongoing work and future cooperation. Your suggestions will be valuable to us.\nKindly let us know a date and time convenient to you so that we can make the necessary arrangements.", "चल रहे कार्यों एवं भविष्य के सहयोग पर चर्चा के लिए हम आपको अपने कार्यालय में एक बैठक हेतु आमंत्रित करते हैं। आपके सुझाव हमारे लिए महत्वपूर्ण होंगे।\nकृपया अपनी सुविधानुसार तिथि एवं समय बताने की कृपा करें, जिससे आवश्यक व्यवस्था की जा सके।")),
+        of("Documents enclosed", "दस्तावेज़ भेजना",
+            v("subject", "Submission of required documents", "आवश्यक दस्तावेज़ प्रस्तुत करने के संबंध में"),
+            v("message", "As requested by your office, we are sending the required documents with this letter for your record and further action.\nKindly check them and acknowledge receipt. If any other document is needed, please let us know.", "आपके कार्यालय द्वारा माँगे गए आवश्यक दस्तावेज़ अभिलेख एवं आगे की कार्रवाई हेतु इस पत्र के साथ भेजे जा रहे हैं।\nकृपया दस्तावेज़ों की जाँच कर प्राप्ति की सूचना देने की कृपा करें। किसी अन्य दस्तावेज़ की आवश्यकता हो तो हमें अवगत कराएँ।")),
+    ),
+    "cover" to listOf(
+        of("Fresher", "पहली नौकरी",
+            v("experience", "I have recently completed my studies and am ready to begin my career. During my course I learnt the basics of this field, worked on practical projects and gained good computer and communication skills.", "मैंने हाल ही में अपनी पढ़ाई पूरी की है और अब अपने कार्य-जीवन की शुरुआत के लिए तैयार हूँ। अध्ययन के दौरान मैंने इस क्षेत्र की आधारभूत जानकारी, प्रायोगिक परियोजनाओं का अनुभव तथा कंप्यूटर एवं संवाद का अच्छा कौशल प्राप्त किया है।"),
+            v("achievement", "I learn quickly, take responsibility for my work and finish it on time. If I am given an opportunity, I will work with full sincerity for the growth of your organisation.", "मैं नई चीज़ें जल्दी सीखने, ज़िम्मेदारी से काम करने और उसे समय पर पूरा करने में विश्वास रखता / रखती हूँ। अवसर मिलने पर मैं आपकी संस्था की प्रगति के लिए पूरी निष्ठा से कार्य करूँगा / करूँगी।")),
+        of("With experience", "अनुभव के साथ",
+            v("experience", "I have practical experience in this field. In my present work I handle daily operations, coordinate with customers and the team, and prepare records and reports.", "मुझे इस क्षेत्र में कार्य का व्यावहारिक अनुभव है। वर्तमान कार्य में मैं दैनिक संचालन, ग्राहकों एवं टीम के साथ समन्वय तथा अभिलेख और रिपोर्ट तैयार करने की ज़िम्मेदारी संभालता / संभालती हूँ।"),
+            v("achievement", "I am known for accurate work, meeting deadlines and solving problems calmly. I am confident that my experience will be useful to your organisation from the first day.", "सटीक कार्य, समय-सीमा का पालन और धैर्य से समस्याओं का समाधान मेरी पहचान रही है। मुझे विश्वास है कि मेरा अनुभव पहले दिन से ही आपकी संस्था के लिए उपयोगी सिद्ध होगा।")),
+    ),
+    "resume" to listOf(
+        of("With experience", "अनुभव के साथ",
+            v("summary", "Responsible and result-oriented professional with practical experience in customer service, office work and team coordination. Known for accuracy, good communication and completing work on time.", "ग्राहक सेवा, कार्यालयीन कार्य और टीम समन्वय के व्यावहारिक अनुभव के साथ ज़िम्मेदार एवं परिणाम पर ध्यान देने वाला व्यक्तित्व। सटीक कार्य, अच्छा संवाद और समय पर काम पूरा करना मुख्य विशेषताएँ हैं।"),
+            v("experience", "• Handled daily work and solved customer queries\n• Kept records and prepared reports on the computer\n• Worked with the team to finish tasks before the deadline", "• दैनिक कार्यों का संचालन और ग्राहकों की समस्याओं का समाधान\n• कंप्यूटर पर अभिलेख रखना और रिपोर्ट तैयार करना\n• टीम के साथ मिलकर समय-सीमा से पहले कार्य पूरा करना"),
+            v("skills", "• MS Word, Excel, internet and email\n• Customer handling and communication\n• Team work and time management", "• MS Word, Excel, इंटरनेट और ईमेल\n• ग्राहकों से व्यवहार और संवाद\n• टीम के साथ कार्य और समय प्रबंधन"),
+            v("languages", "Hindi, English", "हिंदी, अंग्रेज़ी")),
+        of("Fresher", "पहली नौकरी",
+            v("summary", "Hardworking and disciplined fresher, looking for a first opportunity to use my education and learn new skills. Quick learner with a positive attitude and a sense of responsibility.", "परिश्रमी एवं अनुशासित अभ्यर्थी, जिसे अपनी शिक्षा के उपयोग और नए कौशल सीखने के लिए पहले अवसर की तलाश है। जल्दी सीखने की क्षमता, सकारात्मक सोच और ज़िम्मेदारी की भावना मुख्य विशेषताएँ हैं।"),
+            v("jobTitle", "Internship / Training", "प्रशिक्षण / इंटर्नशिप"),
+            v("experience", "• Learnt the daily work of the organisation\n• Helped the team with data entry and records\n• Completed the given project on time", "• संस्था के दैनिक कार्यों का प्रशिक्षण प्राप्त किया\n• डेटा एंट्री और अभिलेख में टीम का सहयोग किया\n• दिया गया प्रोजेक्ट समय पर पूरा किया"),
+            v("skills", "• Basic computer, MS Office and typing\n• Good communication\n• Quick learning and discipline", "• बेसिक कंप्यूटर, MS Office और टाइपिंग\n• अच्छा संवाद\n• जल्दी सीखना और अनुशासन"),
+            v("languages", "Hindi, English", "हिंदी, अंग्रेज़ी")),
+    ),
+    "resignation" to listOf(
+        of("Better opportunity", "नया अवसर",
+            v("reason", "I have received a new opportunity that suits my career goals, and after careful thought I have decided to accept it.", "मुझे अपने कार्यक्षेत्र में एक नया अवसर प्राप्त हुआ है और सोच-विचार के बाद मैंने उसे स्वीकार करने का निर्णय लिया है।")),
+        of("Personal reasons", "निजी कारण",
+            v("reason", "Due to personal and family reasons, I am unable to continue in this post.", "निजी एवं पारिवारिक कारणों से मेरे लिए इस पद पर कार्य जारी रखना संभव नहीं है।")),
+        of("Health", "स्वास्थ्य",
+            v("reason", "Due to health reasons, my doctor has advised me to rest, and I am unable to continue my duties.", "स्वास्थ्य संबंधी कारणों से चिकित्सक ने मुझे विश्राम की सलाह दी है, इसलिए कार्य जारी रखना संभव नहीं है।")),
+        of("Higher studies", "आगे की पढ़ाई",
+            v("reason", "I have decided to continue my higher studies, and it will not be possible to manage both together.", "मैंने आगे की पढ़ाई जारी रखने का निर्णय लिया है और दोनों कार्य एक साथ संभव नहीं हैं।")),
+    ),
+    "notice" to listOf(
+        of("Holiday", "अवकाश की सूचना",
+            v("subject", "Notice of holiday", "अवकाश के संबंध में सूचना"),
+            v("announcement", "All concerned are informed that the office will remain closed on the day given below. Regular work will start again at the usual time on the next working day. Kindly complete any urgent work before the holiday.", "सभी संबंधित व्यक्तियों को सूचित किया जाता है कि नीचे दिए गए दिन कार्यालय बंद रहेगा। अगले कार्य दिवस से नियमित समय पर कार्य पुनः आरंभ होगा। कृपया आवश्यक कार्य अवकाश से पहले पूरे कर लें।")),
+        of("General meeting", "बैठक की सूचना",
+            v("subject", "Notice of general meeting", "सामान्य बैठक की सूचना"),
+            v("announcement", "All members are informed that a general meeting has been called to discuss important matters and take decisions. All members are requested to be present on time. Decisions taken in the meeting will apply to everyone.", "सभी सदस्यों को सूचित किया जाता है कि महत्वपूर्ण विषयों पर चर्चा एवं निर्णय के लिए सामान्य बैठक बुलाई गई है। सभी सदस्यों से अनुरोध है कि समय पर उपस्थित रहें। बैठक में लिए गए निर्णय सभी पर लागू होंगे।")),
+        of("Water or power cut", "पानी या बिजली बंद",
+            v("subject", "Temporary stoppage of water / power supply", "जलापूर्ति / विद्युत आपूर्ति अस्थायी रूप से बंद रहने की सूचना"),
+            v("announcement", "All residents are informed that the water / power supply will be stopped for some time because of necessary repair work. Kindly make arrangements in advance. We regret the inconvenience and request your cooperation.", "सभी निवासियों को सूचित किया जाता है कि आवश्यक मरम्मत कार्य के कारण जलापूर्ति / विद्युत आपूर्ति कुछ समय के लिए बंद रहेगी। कृपया पहले से आवश्यक व्यवस्था कर लें। असुविधा के लिए खेद है, आपके सहयोग की अपेक्षा है।")),
+    ),
+    "meeting" to listOf(
+        of("Monthly review", "मासिक समीक्षा",
+            v("meeting", "Monthly work review", "मासिक कार्य समीक्षा"),
+            v("discussion", "• Progress of last month's work was reviewed\n• Reasons for pending work were discussed\n• Budget and expenses were presented\n• Suggestions were invited for the coming month", "• पिछले माह के कार्यों की प्रगति की समीक्षा की गई\n• लंबित कार्यों के कारणों पर चर्चा हुई\n• बजट एवं व्यय का विवरण प्रस्तुत किया गया\n• आगामी माह के लिए सुझाव लिए गए"),
+            v("decisions", "• Pending work will be completed first\n• Every member will give a weekly progress report\n• New expenses will need prior approval", "• लंबित कार्यों को प्राथमिकता से पूरा किया जाएगा\n• प्रत्येक सदस्य साप्ताहिक प्रगति रिपोर्ट देगा\n• नए व्यय के लिए पूर्व स्वीकृति आवश्यक होगी")),
+        of("Society or committee", "सोसाइटी या समिति",
+            v("meeting", "General meeting of the committee", "समिति की सामान्य बैठक"),
+            v("discussion", "• Minutes of the last meeting were read and approved\n• Income and expenses were presented\n• Cleaning, security and maintenance were discussed", "• पिछली बैठक की कार्यवाही पढ़ी गई और स्वीकृत हुई\n• आय-व्यय का विवरण प्रस्तुत किया गया\n• सफ़ाई, सुरक्षा एवं रखरखाव पर चर्चा हुई"),
+            v("decisions", "• Members will pay the monthly contribution on time\n• Repair work will be given after comparing quotations\n• The next accounts will be shared with all members", "• सदस्य मासिक सहयोग राशि समय पर जमा करेंगे\n• मरम्मत का कार्य कोटेशन की तुलना के बाद दिया जाएगा\n• अगला हिसाब सभी सदस्यों को दिया जाएगा")),
+    ),
+    "declaration" to listOf(
+        of("True documents", "दस्तावेज़ सही हैं",
+            v("statement", "all the documents and details submitted by me with my application are genuine and correct.", "मेरे आवेदन के साथ प्रस्तुत सभी दस्तावेज़ एवं विवरण वास्तविक और सही हैं।")),
+        of("Gap in studies", "पढ़ाई में अंतराल",
+            v("statement", "I did not study in any school, college or institution during the gap in my education, and I was not involved in any unlawful activity in that period.", "शिक्षा में अंतराल की अवधि में मैंने किसी विद्यालय, महाविद्यालय या संस्थान में प्रवेश नहीं लिया और इस अवधि में किसी भी अवैध गतिविधि में मेरी कोई भागीदारी नहीं रही।")),
+        of("Residence", "निवास",
+            v("statement", "I am a permanent resident of the address given above and have been living there with my family.", "मैं ऊपर दिए गए पते का / की स्थायी निवासी हूँ और अपने परिवार के साथ वहीं निवास करता / करती हूँ।")),
+    ),
+    "agreement" to listOf(
+        of("Work or service", "काम या सेवा",
+            v("purpose", "The first party gives the work described in this agreement to the second party, and the second party accepts it on the terms written below.", "प्रथम पक्ष इस समझौते में वर्णित कार्य द्वितीय पक्ष को सौंपता है और द्वितीय पक्ष नीचे लिखी शर्तों पर उसे स्वीकार करता है।"),
+            v("duties", "The second party will complete the work with proper quality and within the agreed time. The first party will provide the information, place and material needed for the work on time.", "द्वितीय पक्ष कार्य को उचित गुणवत्ता के साथ तय समय में पूरा करेगा। प्रथम पक्ष कार्य के लिए आवश्यक जानकारी, स्थान एवं सामग्री समय पर उपलब्ध कराएगा।"),
+            v("terms", "The total payment will be ₹ ________. An advance of ₹ ________ will be paid on signing, and the balance after the work is completed. The work will be finished by ____________.", "कुल भुगतान ₹ ________ होगा। हस्ताक्षर के समय ₹ ________ अग्रिम दिया जाएगा और शेष राशि कार्य पूरा होने पर दी जाएगी। कार्य ____________ तक पूरा किया जाएगा।"),
+            v("ending", "Either party may end this agreement by giving 15 days' written notice. Payment for the work completed until that day will be settled. Both parties will first try to resolve any dispute by discussion.", "कोई भी पक्ष 15 दिन की लिखित सूचना देकर यह समझौता समाप्त कर सकता है। उस दिन तक पूरे हुए कार्य का भुगतान कर दिया जाएगा। किसी भी विवाद को दोनों पक्ष पहले आपसी बातचीत से सुलझाने का प्रयास करेंगे।")),
+        of("Money lent", "उधार की रकम",
+            v("purpose", "The first party has given ₹ ________ to the second party as a loan, and the second party confirms that this amount has been received.", "प्रथम पक्ष ने द्वितीय पक्ष को ₹ ________ उधार दिए हैं और द्वितीय पक्ष यह राशि प्राप्त होने की पुष्टि करता है।"),
+            v("duties", "The second party will return the amount on time. The first party will give a written receipt for every payment received.", "द्वितीय पक्ष राशि समय पर लौटाएगा। प्रथम पक्ष प्राप्त प्रत्येक भुगतान की लिखित रसीद देगा।"),
+            v("terms", "The full amount will be returned by ____________, in one payment or in instalments of ₹ ________ per month. Interest, if any, will be ________.", "पूरी राशि ____________ तक एक साथ या ₹ ________ प्रति माह की किस्तों में लौटाई जाएगी। ब्याज, यदि कोई हो, ________ होगा।"),
+            v("ending", "This agreement will end when the full amount has been returned and a final receipt has been given. Both parties will first try to resolve any dispute by discussion.", "पूरी राशि लौटाने और अंतिम रसीद दिए जाने पर यह समझौता समाप्त माना जाएगा। किसी भी विवाद को दोनों पक्ष पहले आपसी बातचीत से सुलझाने का प्रयास करेंगे।")),
+    ),
+    "invoice" to listOf(
+        of("Bank transfer / UPI", "बैंक / UPI",
+            v("payment", "UPI ID: ______________________\nBank account: ______________________     IFSC: ______________", "UPI ID: ______________________\nबैंक खाता: ______________________     IFSC: ______________")),
+        of("Cash", "नकद", v("payment", "Payment received in cash. Thank you.", "भुगतान नकद प्राप्त हुआ। धन्यवाद।")),
+    ),
+    "quotation" to listOf(
+        of("Goods", "सामान",
+            v("terms", "1. The prices are valid only up to the date given above.\n2. 50% advance with the order, balance before delivery.\n3. Transport charges are extra, if applicable.\n4. Taxes will be charged as per government rules.", "1. दिए गए मूल्य केवल ऊपर लिखी तिथि तक मान्य हैं।\n2. ऑर्डर के साथ 50% अग्रिम, शेष राशि डिलीवरी से पहले।\n3. ढुलाई का खर्च, यदि लागू हो, अलग से देय होगा।\n4. कर सरकारी नियमों के अनुसार लगेगा।")),
+        of("Service or repair", "सेवा या मरम्मत",
+            v("terms", "1. Work will start after written approval and advance payment.\n2. Any extra work will be charged separately after approval.\n3. The balance is payable on completion of the work.\n4. Taxes will be charged as per government rules.", "1. लिखित स्वीकृति और अग्रिम भुगतान के बाद कार्य आरंभ होगा।\n2. अतिरिक्त कार्य का शुल्क स्वीकृति के बाद अलग से लगेगा।\n3. शेष राशि कार्य पूरा होने पर देय होगी।\n4. कर सरकारी नियमों के अनुसार लगेगा।")),
+    ),
+)

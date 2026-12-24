@@ -106,7 +106,7 @@ internal fun ImportedPdfCard(
         }
     }
     if (renaming)
-        AlertDialog(
+        SoftDialog(
             onDismissRequest = { renaming = false },
             title = { Text(tr("Rename PDF", "PDF का नाम बदलें")) },
             text = {
@@ -118,7 +118,7 @@ internal fun ImportedPdfCard(
                 )
             },
             confirmButton = {
-                TextButton(
+                DialogConfirm(
                     enabled = title.isNotBlank(),
                     onClick = {
                         onRename(title)
@@ -129,11 +129,11 @@ internal fun ImportedPdfCard(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renaming = false }) { Text(tr("Cancel", "रद्द करें")) }
+                DialogCancel(onClick = { renaming = false }) { Text(tr("Cancel", "रद्द करें")) }
             },
         )
     if (deleting)
-        AlertDialog(
+        SoftDialog(
             onDismissRequest = { deleting = false },
             title = { Text(tr("Delete PDF?", "PDF हटाएँ?")) },
             text = {
@@ -145,7 +145,7 @@ internal fun ImportedPdfCard(
                 )
             },
             confirmButton = {
-                TextButton(
+                DialogConfirm(
                     onClick = {
                         onDelete()
                         deleting = false
@@ -155,7 +155,7 @@ internal fun ImportedPdfCard(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleting = false }) { Text(tr("Cancel", "रद्द करें")) }
+                DialogCancel(onClick = { deleting = false }) { Text(tr("Cancel", "रद्द करें")) }
             },
         )
 }
@@ -173,7 +173,7 @@ internal fun PdfPagesDialog(
     var ranges by remember(entry.id) { mutableStateOf("") }
     var rotation by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
+    SoftDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(when (tool) {
@@ -230,7 +230,7 @@ internal fun PdfPagesDialog(
         confirmButton = {
             val needPages = tr("Enter at least one page.", "कम से कम एक पेज लिखें।")
             val keepPage = tr("Keep at least one page in the PDF.", "PDF में कम से कम एक पेज रखें।")
-            TextButton(
+            DialogConfirm(
                 onClick = {
                     try {
                         require(tool == PdfPageTool.Manage || ranges.isNotBlank()) { needPages }
@@ -250,6 +250,6 @@ internal fun PdfPagesDialog(
                 Text(tr("Create PDF copy", "PDF कॉपी बनाएँ"))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "रद्द करें")) } },
+        dismissButton = { DialogCancel(onClick = onDismiss) { Text(tr("Cancel", "रद्द करें")) } },
     )
 }

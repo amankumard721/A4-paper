@@ -1,4 +1,8 @@
 <resources><string name="app_name">A4 Paper Typing</string><string name="export_channel">PDF exports</string>
 <string name="export_running">Creating PDF…</string>
 <string name="export_wait">Your document is being prepared</string>
-<string name="export_cancel">Cancel</string></resources>
+<string name="export_cancel">Cancel</string>
+<string name="open_sheet">A4 Viewer for Excel sheets</string>
+<string name="open_doc">A4 Viewer for Word files</string>
+<string name="open_pdf">A4 PDF Reader</string>
+</resources>

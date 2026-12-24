@@ -150,7 +150,7 @@ constructor(
         uri: android.net.Uri,
         format: ImportFormat? = null,
         external: Boolean = false,
-        openPdfMarkup: Boolean = false,
+        intentMime: String? = null,
     ) {
         if (importing.value || exporting.value) {
             error.value = "Wait for the current import or export to finish."
@@ -159,8 +159,8 @@ constructor(
         viewModelScope.launch {
             try {
                 val kind =
-                    withContext(Dispatchers.IO) { ImportFormat.validate(context, uri, format) }
-                pendingImport.value = PendingImport(uri, kind, external, openPdfMarkup)
+                    withContext(Dispatchers.IO) { ImportFormat.validate(context, uri, format, intentMime) }
+                pendingImport.value = PendingImport(uri, kind, external)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -252,6 +252,73 @@ constructor(
                     importing.value = false
                 }
             }
+    }
+
+    internal data class ExternalDocIntent(
+        val id: Long,
+        val uri: android.net.Uri,
+    )
+
+    internal val externalDocRequest = MutableStateFlow<ExternalDocIntent?>(null)
+    internal val sharedScannerImages = MutableStateFlow<List<File>>(emptyList())
+
+    fun offerExternalDocument(uri: android.net.Uri) {
+        externalDocRequest.value = ExternalDocIntent(System.nanoTime(), uri)
+    }
+
+    fun clearExternalDocRequest(id: Long) {
+        if (externalDocRequest.value?.id == id) externalDocRequest.value = null
+    }
+
+    fun offerScannerPhotos(photos: List<android.net.Uri>) {
+        if (photos.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val copied = com.a4sizepaper.typing.texttopdf.scannerpdf.components.copySelectedPhotos(context, photos.take(40))
+            if (copied.isNotEmpty()) {
+                sharedScannerImages.value = copied
+            } else {
+                error.value = "Could not read shared images."
+            }
+        }
+    }
+
+    fun clearSharedScannerImages() {
+        sharedScannerImages.value = emptyList()
+    }
+
+    fun openLocalOfficeInA4(file: File, isExcel: Boolean, onReady: () -> Unit) {
+        viewModelScope.launch {
+            val request = try {
+                withContext(Dispatchers.IO) { officeRequest(file, isExcel) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error.value =
+                    if (prefs.value?.language == "hi") "यह फ़ाइल नहीं खुल सकी।" else "Could not open this file."
+                return@launch
+            }
+            if (isExcel) openSpreadsheet(request, onReady) else importFile(request) { onReady() }
+        }
+    }
+
+    private fun officeRequest(file: File, isExcel: Boolean): PendingImport {
+        val safeFile = runCatching {
+            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        }.getOrElse {
+            val shareDirectory = File(context.cacheDir, "shared-files").apply { mkdirs() }
+            val copy = File(shareDirectory, java.util.UUID.randomUUID().toString()).resolve(file.name)
+            try {
+                copy.parentFile?.mkdirs()
+                file.copyTo(copy)
+            } catch (error: Exception) {
+                copy.delete()
+                copy.parentFile?.delete()
+                throw error
+            }
+            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", copy)
+        }
+        val fmt = if (isExcel) ImportFormat.EXCEL else ImportFormat.WORD
+        return PendingImport(safeFile, fmt, external = false)
     }
 
     internal val pendingSharedPhotos = MutableStateFlow<List<android.net.Uri>>(emptyList())
@@ -376,7 +443,13 @@ constructor(
             }
         }
 
-    fun editPdfText(entry: ImportedPdfEntry, onReady: () -> Unit) {
+    fun editPdfText(entry: ImportedPdfEntry, onReady: () -> Unit) =
+        editPdfText(onReady) { it.extractText(entry) }
+
+    fun editPdfText(file: File, onReady: () -> Unit) =
+        editPdfText(onReady) { it.extractText(file, file.nameWithoutExtension) }
+
+    private fun editPdfText(onReady: () -> Unit, extract: suspend (PdfImporter) -> PdfImporter.Imported) {
         if (importing.value) return
         importing.value = true
         importLabel.value = "PDF text"
@@ -384,7 +457,7 @@ constructor(
             viewModelScope.launch {
                 try {
                     flush()
-                    val imported = PdfImporter(context, importedPdfStore).extractText(entry)
+                    val imported = extract(PdfImporter(context, importedPdfStore))
                     repository.save(imported.document)
                     current.value = imported.document
                     saving.value = "Saved on device"
@@ -509,6 +582,9 @@ constructor(
                             ?.substringAfter(':')
                             ?.toLongOrNull() ?: 0L
                     } ?: return@collect
+                // WorkManager keeps finished jobs. Only a job seen running in this process may
+                // report a failure, otherwise an old error pops up on every launch.
+                val wasExporting = exporting.value
                 exporting.value =
                     job.state == WorkInfo.State.RUNNING ||
                         job.state == WorkInfo.State.ENQUEUED ||
@@ -532,7 +608,7 @@ constructor(
                         }
                     }
                 }
-                if (job.state == WorkInfo.State.FAILED)
+                if (job.state == WorkInfo.State.FAILED && wasExporting)
                     error.value = job.outputData.getString("error") ?: "PDF export failed"
             }
         }
@@ -551,15 +627,16 @@ constructor(
     fun create(
         template: Template? = null,
         values: Map<String, String> = emptyMap(),
+        templateInHindi: Boolean = false,
         onReady: () -> Unit,
     ) {
         val document =
             Document(
                 title =
-                    template?.name
+                    template?.name(templateInHindi)
                         ?: if (prefs.value?.language == "hi") "नया दस्तावेज़"
                         else "Untitled document",
-                content = template?.content(values) ?: Document().content,
+                content = template?.content(templateInHindi, values) ?: Document().content,
                 page = prefs.value?.defaults ?: PageSettings(),
             )
         if (template != null) {
@@ -570,6 +647,37 @@ constructor(
         }
         onReady()
     }
+
+    /** Text shared from another app, or recognised from a photo, becomes an ordinary A4 document. */
+    fun createFromText(text: String, title: String? = null, onReady: () -> Unit) {
+        val clean = text.replace("\r\n", "\n").trim().take(400_000)
+        if (clean.isEmpty()) {
+            error.value = if (prefs.value?.language == "hi") "कोई टेक्स्ट नहीं मिला।" else "There is no text to open."
+            return
+        }
+        val paragraphs = org.json.JSONArray()
+        for (line in clean.split('\n')) {
+            val paragraph = JSONObject().put("type", "paragraph")
+            if (line.isNotEmpty())
+                paragraph.put(
+                    "content",
+                    org.json.JSONArray().put(JSONObject().put("type", "text").put("text", line)),
+                )
+            paragraphs.put(paragraph)
+        }
+        val heading = title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: clean.lineSequence().first { it.isNotBlank() }.trim().take(60)
+        persist(
+            Document(
+                title = heading.take(200),
+                content = JSONObject().put("type", "doc").put("content", paragraphs).toString(),
+                page = prefs.value?.defaults ?: PageSettings(),
+            )
+        )
+        onReady()
+    }
+
+    internal val sharedText = MutableStateFlow<String?>(null)
 
     fun open(id: String, onReady: () -> Unit) {
         viewModelScope.launch {
@@ -688,11 +796,14 @@ constructor(
     }
 
     fun rename(entry: DocumentEntry, title: String) {
+        val renamed = title.trim().ifBlank { "Untitled document" }.take(200)
+        // The last opened document stays in memory; keep it in step or a later save undoes the rename.
+        current.value?.takeIf { it.id == entry.id }?.let { current.value = it.copy(title = renamed) }
         enqueue {
             val doc = repository.load(entry.id)
             repository.save(
                 doc.copy(
-                    title = title.trim().ifBlank { "Untitled document" }.take(200),
+                    title = renamed,
                     modifiedAt = System.currentTimeMillis(),
                 )
             )

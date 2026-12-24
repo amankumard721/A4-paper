@@ -1,4 +1,7 @@
 <paths>
     <files-path name="exports" path="exports/" />
     <files-path name="imported_pdfs" path="imported-pdfs/" />
+    <external-files-path name="ext_docs" path="Documents/A4PaperTyping/" />
+    <files-path name="local_docs" path="A4PaperTyping/" />
+    <cache-path name="shared_files" path="shared-files/" />
 </paths>

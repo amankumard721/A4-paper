@@ -9,6 +9,8 @@ import com.a4sizepaper.typing.texttopdf.domain.Document
 import com.a4sizepaper.typing.texttopdf.editor.EditorHost
 import java.io.File
 import java.io.FileOutputStream
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdmodel.PDDocument
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import org.json.JSONObject
@@ -32,8 +34,13 @@ object PdfEngine {
         withContext(Dispatchers.Main) {
             val directory =
                 withContext(Dispatchers.IO) { File(context.filesDir, "exports").apply { mkdirs() } }
-            val temporary = File(directory, "${document.id}-${java.util.UUID.randomUUID()}.partial")
-            val destination = File(directory, temporary.nameWithoutExtension + ".pdf")
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            val readableBase = readableExportBaseName(document)
+            val temporary = File(directory, ".tmp_${java.util.UUID.randomUUID()}.partial")
+            var destination = File(directory, "${readableBase}_$stamp.pdf")
+            if (destination.exists()) {
+                destination = File(directory, "${readableBase}_${stamp}_${System.currentTimeMillis() % 1000}.pdf")
+            }
             val messages = Channel<JSONObject>(4)
             val host =
                 EditorHost(context) { message ->
@@ -140,10 +147,76 @@ object PdfEngine {
                 withContext(NonCancellable + Dispatchers.IO) { temporary.delete() }
             }
         }
+
+    private fun readableExportBaseName(document: Document): String {
+        val rawCandidate = if (!document.hasDefaultTitle() && document.title.isNotBlank()) {
+            document.title
+        } else {
+            extractFirstReadableWords(document.content)
+        }
+        val cleaned = rawCandidate
+            .replace(Regex("[\\p{Cntrl}\\\\/:*?\"<>|]+"), " ")
+            .trim()
+            .replace(Regex("\\s+"), "_")
+            .trim('_')
+            .take(40)
+        return cleaned.ifBlank { "A4_Document" }
+    }
+
+    private fun extractFirstReadableWords(contentJson: String): String {
+        return runCatching {
+            val sb = StringBuilder()
+            fun walk(node: org.json.JSONObject, depth: Int) {
+                if (depth > 40 || sb.length >= 48) return
+                if (node.optString("type") == "text") {
+                    val t = node.optString("text")
+                    if (t.isNotBlank()) {
+                        if (sb.isNotEmpty()) sb.append(' ')
+                        sb.append(t.trim())
+                    }
+                }
+                val children = node.optJSONArray("content") ?: return
+                for (i in 0 until children.length()) {
+                    children.optJSONObject(i)?.let { walk(it, depth + 1) }
+                    if (sb.length >= 48) break
+                }
+            }
+            walk(org.json.JSONObject(contentJson), 0)
+            sb.toString().trim()
+        }.getOrDefault("")
+    }
 }
 
-/** System callbacks are supplied by PrintManager through supported public APIs only. */
-class ExistingPdfPrintAdapter(private val pdf: ExportedPdf) : PrintDocumentAdapter() {
+
+internal fun printExistingPdf(context: Context, file: File, pageCount: Int? = null) {
+    val manager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+    manager.print(file.name, ExistingPdfPrintAdapter(file, file.name, pageCount), null)
+}
+
+internal fun normalizePrintRanges(ranges: List<IntRange>, count: Int): List<IntRange> {
+    if (count <= 0) return emptyList()
+    val result = mutableListOf<IntRange>()
+    for (range in ranges.sortedBy { it.first }) {
+        val first = range.first.coerceAtLeast(0)
+        val last = range.last.coerceAtMost(count - 1)
+        if (first > last) continue
+        val previous = result.lastOrNull()
+        if (previous != null && first <= previous.last + 1) {
+            result[result.lastIndex] = previous.first..maxOf(previous.last, last)
+        } else {
+            result.add(first..last)
+        }
+    }
+    return result
+}
+
+class ExistingPdfPrintAdapter internal constructor(
+    private val file: File,
+    private val title: String,
+    private var pageCount: Int?,
+) : PrintDocumentAdapter() {
+    constructor(pdf: ExportedPdf) : this(pdf.file, pdf.title, pdf.pages)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onLayout(
@@ -153,15 +226,35 @@ class ExistingPdfPrintAdapter(private val pdf: ExportedPdf) : PrintDocumentAdapt
         callback: LayoutResultCallback,
         extras: Bundle?,
     ) {
-        if (signal.isCanceled) callback.onLayoutCancelled()
-        else
-            callback.onLayoutFinished(
-                PrintDocumentInfo.Builder(pdf.title)
-                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
-                    .setPageCount(pdf.pages)
-                    .build(),
-                false,
-            )
+        scope.launch {
+            try {
+                signal.throwIfCanceled()
+                val count = pageCount?.takeIf { it > 0 } ?: withContext(Dispatchers.IO) {
+                    val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    val renderer = try {
+                        PdfRenderer(descriptor)
+                    } catch (error: Throwable) {
+                        descriptor.close()
+                        throw error
+                    }
+                    renderer.use { it.pageCount }
+                }.also { pageCount = it }
+                signal.throwIfCanceled()
+                callback.onLayoutFinished(
+                    PrintDocumentInfo.Builder(title)
+                        .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                        .setPageCount(count)
+                        .build(),
+                    old != new,
+                )
+            } catch (_: OperationCanceledException) {
+                callback.onLayoutCancelled()
+            } catch (_: CancellationException) {
+                callback.onLayoutCancelled()
+            } catch (_: Exception) {
+                callback.onLayoutFailed("Could not read the PDF for printing")
+            }
+        }
     }
 
     override fun onWrite(
@@ -170,26 +263,47 @@ class ExistingPdfPrintAdapter(private val pdf: ExportedPdf) : PrintDocumentAdapt
         signal: CancellationSignal,
         callback: WriteResultCallback,
     ) {
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                withContext(Dispatchers.IO) {
-                    pdf.file.inputStream().use { input ->
-                        FileOutputStream(destination.fileDescriptor).use { output ->
-                            val buffer = ByteArray(65536)
-                            while (true) {
-                                ensureActive()
-                                if (signal.isCanceled) throw CancellationException()
-                                val size = input.read(buffer)
-                                if (size < 0) break
-                                output.write(buffer, 0, size)
+                val count = checkNotNull(pageCount)
+                val selected = normalizePrintRanges(ranges.map { it.start..it.end }, count)
+                require(selected.isNotEmpty())
+                ParcelFileDescriptor.AutoCloseOutputStream(destination).use { output ->
+                    withContext(Dispatchers.IO) {
+                        signal.throwIfCanceled()
+                        if (selected.singleOrNull() == (0 until count)) {
+                            file.inputStream().use { input ->
+                                val buffer = ByteArray(65536)
+                                while (true) {
+                                    ensureActive()
+                                    signal.throwIfCanceled()
+                                    val size = input.read(buffer)
+                                    if (size < 0) break
+                                    output.write(buffer, 0, size)
+                                }
+                            }
+                        } else {
+                            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { document ->
+                                var lastKept = selected.lastIndex
+                                for (index in document.numberOfPages - 1 downTo 0) {
+                                    ensureActive()
+                                    signal.throwIfCanceled()
+                                    while (lastKept >= 0 && index < selected[lastKept].first) lastKept--
+                                    if (lastKept < 0 || index > selected[lastKept].last) document.removePage(index)
+                                }
+                                document.save(output)
                             }
                         }
+                        signal.throwIfCanceled()
                     }
                 }
-                callback.onWriteFinished(arrayOf(PageRange(0, pdf.pages - 1)))
-            } catch (e: CancellationException) {
+                callback.onWriteFinished(selected.map { PageRange(it.first, it.last) }.toTypedArray())
+            } catch (_: OperationCanceledException) {
                 callback.onWriteCancelled()
-            } catch (e: Exception) {
+            } catch (_: CancellationException) {
+                callback.onWriteCancelled()
+            } catch (_: Exception) {
+                runCatching { destination.close() }
                 callback.onWriteFailed("Could not read the PDF for printing")
             }
         }

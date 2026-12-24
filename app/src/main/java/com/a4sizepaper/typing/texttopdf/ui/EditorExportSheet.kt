@@ -25,22 +25,24 @@ internal fun EditorExportSheet(
     busy: Boolean,
     onDismiss: () -> Unit,
     onExport: (String?) -> Unit,
+    adSlot: @Composable () -> Unit = {},
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = AppTheme.colors.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        EditorExportOptions(title, busy, onDismiss, onExport)
+        EditorExportOptions(title, busy, onDismiss, onExport, adSlot)
     }
 }
 
 @Composable
-private fun EditorExportOptions(
+internal fun EditorExportOptions(
     title: String,
     busy: Boolean,
     onDismiss: () -> Unit,
     onExport: (String?) -> Unit,
+    adSlot: @Composable () -> Unit = {},
 ) {
     val c = AppTheme.colors
     Column(
@@ -53,7 +55,7 @@ private fun EditorExportOptions(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    tr("Your PDF, ready to go", "आपका PDF तैयार करें"),
+                    tr("Make a PDF", "PDF बनाएँ"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = c.ink,
@@ -70,14 +72,6 @@ private fun EditorExportOptions(
                 Icon(Icons.Rounded.Close, tr("Close", "बंद करें"), tint = c.muted)
             }
         }
-        Text(
-            tr(
-                "Choose what you want to do with your PDF.",
-                "अपने PDF को सहेजें, शेयर करें या पहले देखें।",
-            ),
-            color = c.muted,
-            style = MaterialTheme.typography.bodyMedium,
-        )
         ExportOption(
             Icons.Rounded.SaveAlt,
             tr("Save PDF", "PDF सहेजें"),
@@ -87,23 +81,9 @@ private fun EditorExportOptions(
         ) {
             onExport("save")
         }
-        ExportOption(
-            Icons.Rounded.Share,
-            tr("Share PDF", "PDF शेयर करें"),
-            tr("Send to WhatsApp, email or another app", "WhatsApp, ईमेल या दूसरे ऐप पर भेजें"),
-            false,
-            !busy,
-        ) {
-            onExport("share")
-        }
-        ExportOption(
-            Icons.Rounded.Visibility,
-            tr("Preview PDF", "PDF देखें"),
-            tr("Check the finished pages before saving", "सहेजने से पहले तैयार पेज देखें"),
-            false,
-            !busy,
-        ) {
-            onExport(null)
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ExportTile(Icons.Rounded.Share, tr("Share", "शेयर करें"), tr("WhatsApp, email…", "WhatsApp, ईमेल…"), !busy, Modifier.weight(1f)) { onExport("share") }
+            ExportTile(Icons.Rounded.Visibility, tr("Preview", "पहले देखें"), tr("Check the pages", "पेज जाँचें"), !busy, Modifier.weight(1f)) { onExport(null) }
         }
         if (busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accentText)
@@ -115,12 +95,41 @@ private fun EditorExportOptions(
         }
         Text(
             tr(
-                "Your editable document stays in Documents.",
-                "लिखने वाला दस्तावेज़ दस्तावेज़ सेक्शन में रहेगा।",
+                "Your typed document stays in the app, so you can change it later.",
+                "लिखा हुआ दस्तावेज़ ऐप में बना रहेगा। बाद में बदल सकते हैं।",
             ),
             color = c.muted,
             style = MaterialTheme.typography.bodySmall,
         )
+        adSlot()
+    }
+}
+
+@Composable
+private fun ExportTile(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = AppTheme.colors
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.fillMaxHeight(),
+        shape = RoundedCornerShape(20.dp),
+        color = c.cardFooter,
+        contentColor = c.ink,
+        border = BorderStroke(1.dp, c.line),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(icon, null, Modifier.size(24.dp), tint = c.accentText)
+            Spacer(Modifier.height(4.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = c.muted)
+        }
     }
 }
 

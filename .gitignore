@@ -21,3 +21,4 @@ validation/
 *.aab
 **/upload-credentials.json
 **/private/
+/artifacts/

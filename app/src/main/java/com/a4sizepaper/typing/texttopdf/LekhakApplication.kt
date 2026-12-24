@@ -12,7 +12,15 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
 
-@HiltAndroidApp class LekhakApplication : Application()
+@HiltAndroidApp
+class LekhakApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        // PDF tools can run before any reader is opened; without this the font and glyph
+        // tables fail to load once and stay broken for the rest of the process.
+        com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(this)
+    }
+}
 
 @Module
 @InstallIn(SingletonComponent::class)

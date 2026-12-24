@@ -22,9 +22,6 @@ class WordImporter(private val context: Context) {
                     .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
                     ?: "Word document.docx"
-            require(!name.endsWith(".doc", true)) {
-                "Old .doc files are not supported yet. In Word, save a .docx copy and open it here."
-            }
             val staging = File.createTempFile("word-import-", ".docx", context.cacheDir)
             val assetStore = AssetStore(context)
             val created = mutableListOf<String>()
@@ -47,7 +44,8 @@ class WordImporter(private val context: Context) {
                     }
                 }
                 ensureActive()
-                val parsed = DocxReader().read(staging)
+                val binaryWord = staging.inputStream().use { it.read() == 0xd0 }
+                val parsed = if (binaryWord) LegacyWordReader.read(staging) else DocxReader().read(staging)
                 val warnings = parsed.warnings.toMutableSet()
                 val assetIds = mutableMapOf<String, String>()
                 for ((part, bytes) in parsed.images) {

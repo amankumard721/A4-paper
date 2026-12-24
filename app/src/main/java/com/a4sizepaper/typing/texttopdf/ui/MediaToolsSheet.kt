@@ -21,6 +21,7 @@ internal data class MediaSelection(
     val imageAspectLocked: Boolean = true,
     val imageAlign: String = "left",
     val border: Int = 1,
+    val cellFill: String = "",
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

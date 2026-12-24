@@ -8,7 +8,7 @@ families = {'Noto Sans':'NotoSans', 'Noto Devanagari':'NotoSansDevanagari', 'Not
 faces = []
 for label, family in families.items():
     for weight, style in [(400, 'Regular'), (700, 'Bold')]:
-        font = TTFont(directory / f'{family}.ttf')
+        font = TTFont(root / 'editor/tools/fonts-src' / f'{family}.ttf')
         instantiateVariableFont(font, {'wght':weight, 'wdth':100}, inplace=True).save(directory / f'{family}-{style}.ttf')
         faces.append(f"@font-face{{font-family:'{label}';src:url('fonts/{family}-{style}.ttf') format('truetype');font-weight:{weight};font-display:block}}")
 css = root / 'editor/src/editor.css'

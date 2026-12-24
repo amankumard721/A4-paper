@@ -2,6 +2,7 @@ package com.a4sizepaper.typing.texttopdf.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -14,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -33,6 +35,9 @@ fun PageSetupDialog(initial: PageSettings, onDismiss: () -> Unit, onSave: (PageS
     var fontSize by rememberSaveable { mutableStateOf(initial.fontSize.toString()) }
     var line by rememberSaveable { mutableStateOf(initial.lineHeight.toString()) }
     var spacing by rememberSaveable { mutableStateOf(initial.paragraphSpacing.toString()) }
+    var header by rememberSaveable { mutableStateOf(initial.header) }
+    var footer by rememberSaveable { mutableStateOf(initial.footer) }
+    var numbers by rememberSaveable { mutableStateOf(initial.pageNumbers) }
     val value =
         runCatching {
                 PageSettings(
@@ -45,6 +50,9 @@ fun PageSetupDialog(initial: PageSettings, onDismiss: () -> Unit, onSave: (PageS
                         fontSize.toInt(),
                         line.toDouble(),
                         spacing.toInt(),
+                        header.trim(),
+                        footer.trim(),
+                        numbers,
                     )
                     .validate()
             }
@@ -90,6 +98,11 @@ fun PageSetupDialog(initial: PageSettings, onDismiss: () -> Unit, onSave: (PageS
                     selected = tab == 1,
                     onClick = { tab = 1 },
                     text = { Text(tr("Text", "टेक्स्ट")) },
+                )
+                Tab(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    text = { Text(tr("Header & number", "हेडर और नंबर"), maxLines = 1) },
                 )
             }
             Column(
@@ -190,6 +203,24 @@ fun PageSetupDialog(initial: PageSettings, onDismiss: () -> Unit, onSave: (PageS
                             modifier = Modifier.weight(1f),
                         )
                     }
+                } else if (tab == 2) {
+                    Text(
+                        tr("These repeat on every page of the PDF. See them with the eye button.", "ये PDF के हर पेज पर छपेंगे। आँख वाले बटन से देख सकते हैं।"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(numbers, role = Role.Switch) { numbers = it }.heightIn(min = 56.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(tr("Page numbers", "पेज नंबर"), style = MaterialTheme.typography.titleSmall)
+                            Text(tr("Printed at the bottom, like 1 / 3", "नीचे छपेंगे, जैसे 1 / 3"), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                        }
+                        Switch(numbers, null)
+                    }
+                    EdgeText(header, { header = it }, tr("Header, at the top", "हेडर, पेज के ऊपर"))
+                    EdgeText(footer, { footer = it }, tr("Footer, at the bottom", "फ़ुटर, पेज के नीचे"))
                 } else {
                     SetupHeading(tr("Default font", "डिफ़ॉल्ट फ़ॉन्ट"))
                     Text(
@@ -283,6 +314,17 @@ fun PageSetupDialog(initial: PageSettings, onDismiss: () -> Unit, onSave: (PageS
         }
     }
 }
+
+@Composable
+private fun EdgeText(value: String, onValue: (String) -> Unit, label: String) =
+    OutlinedTextField(
+        value,
+        { onValue(it.replace('\n', ' ').take(PageSettings.MAX_EDGE_TEXT)) },
+        Modifier.fillMaxWidth(),
+        label = { Text(label) },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+    )
 
 private fun validNumber(raw: String, min: Double, max: Double, integer: Boolean = false): Boolean {
     val number = raw.toDoubleOrNull() ?: return false

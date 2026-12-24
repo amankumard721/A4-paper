@@ -8,9 +8,9 @@ class PdfReaderTest {
         for ((width, height) in listOf(595 to 842, 842 to 595, 612 to 792, 612 to 1008,
             2384 to 3370, 100 to 10000, 10000 to 100, 1 to Int.MAX_VALUE, Int.MAX_VALUE to 1)) {
             val size = pdfRasterSize(width, height, 1400)
-            assertTrue(size.width in 1..1600)
+            assertTrue(size.width in 1..2400)
             assertTrue(size.height in 1..2400)
-            assertTrue(size.width.toLong() * size.height * 4 <= 1600L * 2400 * 4)
+            assertTrue(size.width.toLong() * size.height * 4 <= 3_810_000L * 4)
             assertTrue(kotlin.math.abs(width * size.scale - size.width) <= 1.01f)
             assertTrue(kotlin.math.abs(height * size.scale - size.height) <= 1.01f)
         }

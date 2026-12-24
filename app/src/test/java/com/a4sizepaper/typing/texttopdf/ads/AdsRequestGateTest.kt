@@ -68,4 +68,22 @@ class AdsRequestGateTest {
         assertFalse(gate.canInitialize)
         assertFalse(gate.canRequest)
     }
+
+    @Test
+    fun proSuppressionStopsAdsImmediatelyAndResumesCleanly() {
+        val gate = AdsRequestGate(true)
+        gate.finishConsent(gate.beginConsent(), true)
+        gate.initialized()
+        assertTrue(gate.canRequest)
+        val genBefore = gate.generation
+
+        assertTrue(gate.setProSuppressed(true))
+        assertFalse(gate.canInitialize)
+        assertFalse(gate.canRequest)
+        assertNotEquals(genBefore, gate.generation)
+
+        assertTrue(gate.setProSuppressed(false))
+        assertTrue(gate.canInitialize)
+        assertTrue(gate.canRequest)
+    }
 }

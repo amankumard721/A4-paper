@@ -72,15 +72,23 @@ internal fun homeBackdrop(): Brush {
 internal fun HomeHeader(
     query: String, onQuery: (String) -> Unit, unread: Boolean,
     onUpdates: () -> Unit, onSettings: () -> Unit, onSearch: () -> Unit,
+    isPro: Boolean = false,
+    onOpenPro: () -> Unit = {},
 ) {
     Row(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("A4 Paper Typing", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(tr("Write, scan, make PDF", "लिखें, स्कैन करें, PDF बनाएँ"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        ProBadge(
+            modifier =
+                Modifier.padding(end = 6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = if (isPro) onSettings else onOpenPro),
+        )
         IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, tr("Search", "खोजें"), Modifier.size(20.dp)) }
         IconButton(onClick = onSettings, modifier = Modifier.background(AppTheme.colors.iconSoft, CircleShape)) {
-            Icon(Icons.Outlined.Person, tr("Settings", "सेटिंग्स"), Modifier.size(20.dp), tint = HomeBlue)
+            Icon(Icons.Outlined.Settings, tr("Settings", "सेटिंग्स"), Modifier.size(20.dp), tint = HomeBlue)
         }
     }
 }
@@ -330,6 +338,7 @@ internal fun HomeCreateActions(
     onRemove: () -> Unit,
     onCompress: () -> Unit,
     onSplit: () -> Unit,
+    isPro: Boolean = false,
 ) {
     val colors = AppTheme.colors
     val dark = colors == DarkColors
@@ -345,10 +354,10 @@ internal fun HomeCreateActions(
         }
         Text(tr("Quick actions", "त्वरित टूल्स"), style = MaterialTheme.typography.titleMedium, color = colors.muted)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HomeQuickAction(tr("Merge PDF", "PDF जोड़ें"), Icons.Outlined.ContentCopy, if (dark) Color(0xFF482A30) else Color(0xFFF8D5D7), colors.danger, Modifier.weight(1f), !importing, onMerge)
-            HomeQuickAction(tr("Remove pages", "पेज हटाएँ"), Icons.Outlined.DeleteOutline, if (dark) Color(0xFF253E2C) else Color(0xFFC8E8CA), if (dark) Color(0xFFA8E2AE) else Color(0xFF205829), Modifier.weight(1f), !importing, onRemove)
-            HomeQuickAction(tr("Compress", "साइज़ घटाएँ"), Icons.Outlined.Archive, yellow, goldInk, Modifier.weight(1f), !importing, onCompress)
-            HomeQuickAction(tr("Split", "अलग करें"), Icons.Outlined.ContentCut, blue, HomeBlue, Modifier.weight(1f), !importing, onSplit)
+            HomeQuickAction(tr("Merge PDF", "PDF जोड़ें"), Icons.Outlined.ContentCopy, if (dark) Color(0xFF482A30) else Color(0xFFF8D5D7), colors.danger, Modifier.weight(1f), !importing, !isPro, onMerge)
+            HomeQuickAction(tr("Remove pages", "पेज हटाएँ"), Icons.Outlined.DeleteOutline, if (dark) Color(0xFF253E2C) else Color(0xFFC8E8CA), if (dark) Color(0xFFA8E2AE) else Color(0xFF205829), Modifier.weight(1f), !importing, !isPro, onRemove)
+            HomeQuickAction(tr("Compress", "साइज़ घटाएँ"), Icons.Outlined.Archive, yellow, goldInk, Modifier.weight(1f), !importing, !isPro, onCompress)
+            HomeQuickAction(tr("Split", "अलग करें"), Icons.Outlined.ContentCut, blue, HomeBlue, Modifier.weight(1f), !importing, !isPro, onSplit)
         }
     }
 }
@@ -370,18 +379,36 @@ private fun HomeImportCard(title: String, subtitle: String, icon: ImageVector, t
 }
 
 @Composable
-private fun HomeQuickAction(label: String, icon: ImageVector, tile: Color, tint: Color, modifier: Modifier, enabled: Boolean, onClick: () -> Unit) {
+private fun HomeQuickAction(label: String, icon: ImageVector, tile: Color, tint: Color, modifier: Modifier, enabled: Boolean, proBadge: Boolean = false, onClick: () -> Unit) {
     Column(modifier.clip(RoundedCornerShape(16.dp)).clickable(enabled = enabled, onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).background(tile, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
             Icon(icon, null, Modifier.size(25.dp), tint = tint)
+            if (proBadge) {
+                ProBadge(
+                    modifier = Modifier.align(Alignment.TopEnd).padding(5.dp),
+                    compact = true,
+                )
+            }
         }
         Text(label, Modifier.padding(top = 7.dp), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
     }
 }
 
+/** The document whose "continue" row has had its time; kept until the app is started afresh. */
+private var resumeRowSeen: String? = null
+
 @Composable
-private fun NewDocumentHero(onCreate: () -> Unit, latestDocument: DocumentEntry?, onResumeDocument: (DocumentEntry) -> Unit) {
+internal fun NewDocumentHero(onCreate: () -> Unit, latestDocument: DocumentEntry?, onResumeDocument: (DocumentEntry) -> Unit) {
     var cursorVisible by remember { mutableStateOf(true) }
+    val resumeKey = latestDocument?.let { "${it.id}:${it.modifiedAt}" }
+    var resumeShown by remember(resumeKey) { mutableStateOf(resumeKey != null && resumeKey != resumeRowSeen) }
+    LaunchedEffect(resumeKey) {
+        if (resumeShown) {
+            kotlinx.coroutines.delay(8_000)
+            resumeRowSeen = resumeKey
+            resumeShown = false
+        }
+    }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val state by lifecycle.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(state) {
@@ -391,18 +418,20 @@ private fun NewDocumentHero(onCreate: () -> Unit, latestDocument: DocumentEntry?
         }
     }
     val palette = AppTheme.colors
-    Surface(modifier = Modifier.fillMaxWidth().shadow(3.dp, RoundedCornerShape(18.dp), ambientColor = palette.shadowTint.copy(alpha = if (palette == DarkColors) .5f else .25f), spotColor = palette.shadowTint.copy(alpha = if (palette == DarkColors) .5f else .25f)), shape = RoundedCornerShape(18.dp), color = AppTheme.colors.surface,
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = AppTheme.colors.surface,
         border = BorderStroke(1.dp, AppTheme.colors.line), shadowElevation = 0.dp) {
         Box {
             Column {
                 Column(Modifier.fillMaxWidth().clickable(onClick = onCreate).padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr("New page", "नया पेज"), Modifier.weight(1f), color = HomeBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp), tint = HomeBlue)
+                        Text(tr("New A4 page", "नया A4 पेज"), Modifier.weight(1f), color = HomeBlue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Box(Modifier.size(42.dp).background(brandBrush, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.Edit, null, Modifier.size(20.dp), tint = palette.onAccent)
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr("Write your first line", "अपनी पहली पंक्ति लिखें"), modifier = Modifier.weight(1f, fill = false), color = if (AppTheme.colors == DarkColors) AppTheme.colors.muted else AppTheme.colors.hint, fontSize = 18.sp)
+                        Text(tr("Write your first line", "अपनी पहली पंक्ति लिखें"), modifier = Modifier.weight(1f, fill = false), color = if (AppTheme.colors == DarkColors) AppTheme.colors.muted else AppTheme.colors.hint, fontSize = 20.sp)
                         Box(Modifier.padding(start = 3.dp).width(2.dp).height(21.dp).graphicsLayer { alpha = if (cursorVisible) 1f else 0f }.background(HomeBlue))
                     }
                     Spacer(Modifier.height(18.dp))
@@ -411,7 +440,7 @@ private fun NewDocumentHero(onCreate: () -> Unit, latestDocument: DocumentEntry?
                     HorizontalDivider(color = AppTheme.colors.line)
                     Spacer(Modifier.height(4.dp))
                 }
-                if (latestDocument != null) {
+                if (latestDocument != null) androidx.compose.animation.AnimatedVisibility(resumeShown) { Column {
                     HorizontalDivider(color = AppTheme.colors.line)
                     Row(Modifier.fillMaxWidth().background(AppTheme.colors.cardFooter).clickable { onResumeDocument(latestDocument) }
                         .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -423,7 +452,7 @@ private fun NewDocumentHero(onCreate: () -> Unit, latestDocument: DocumentEntry?
                         }
                         Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(20.dp), tint = HomeBlue)
                     }
-                }
+                } }
             }
             val marginColor = AppTheme.colors.margin
             Canvas(Modifier.matchParentSize().clearAndSetSemantics {}) {
@@ -802,107 +831,6 @@ private fun HomeRecentRow(
 }
 
 @Composable
-internal fun HomeTemplateShelf(
-    onCreate: () -> Unit,
-    onTemplate: (Template) -> Unit,
-    onViewAll: () -> Unit,
-) {
-    Surface(shape = RoundedCornerShape(24.dp), color = homePanel()) {
-        Column(Modifier.padding(vertical = 8.dp)) {
-            Box(Modifier.padding(horizontal = 12.dp)) {
-                HomeSectionTitle(tr("Templates", "टेम्पलेट"), Icons.Rounded.Star, onViewAll)
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val width = ((maxWidth - 48.dp) / 5).coerceAtLeast(64.dp)
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    item {
-                        TemplateTile(
-                            null,
-                            tr("Blank Document", "खाली दस्तावेज़"),
-                            AppTheme.colors.iconSoft,
-                            width,
-                            onCreate,
-                        )
-                    }
-                    listOf("school", "resume", "invoice", "formal").forEach { id ->
-                        Templates.all
-                            .find { it.id == id }
-                            ?.let { template ->
-                                item(key = id) {
-                                    val label =
-                                        when (id) {
-                                            "school" -> tr("Application", "आवेदन")
-                                            "resume" -> tr("Resume", "रेज़्यूमे")
-                                            "invoice" -> tr("Invoice", "बिल")
-                                            else -> tr("Letter", "पत्र")
-                                        }
-                                    val color =
-                                        when (id) {
-                                            "school" -> AppTheme.colors.iconSoft
-                                            "resume" -> AppTheme.colors.iconSoft
-                                            "invoice" -> AppTheme.colors.iconSoft
-                                            else -> AppTheme.colors.iconSoft
-                                        }
-                                    TemplateTile(template, label, color, width) {
-                                        onTemplate(template)
-                                    }
-                                }
-                            }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TemplateTile(
-    template: Template?,
-    label: String,
-    color: Color,
-    width: androidx.compose.ui.unit.Dp,
-    onClick: () -> Unit,
-) {
-    Column(
-        Modifier.width(width)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(bottom = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier.fillMaxWidth()
-                .height(66.dp)
-                .background(color, RoundedCornerShape(12.dp))
-                .then(
-                    if (template == null)
-                        Modifier.border(1.5.dp, HomeRed, RoundedCornerShape(12.dp))
-                    else Modifier
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            MiniPaper(
-                if (template == null) listOf("", "", "")
-                else remember(template.id) { template.filledParagraphs() },
-                Modifier.width(43.dp).height(56.dp),
-            )
-        }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            label,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
-            maxLines = 2,
-            textAlign = TextAlign.Center,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-@Composable
 private fun HomeScreen() {
     val latest = DocumentEntry("preview", "Untitled document", System.currentTimeMillis(), System.currentTimeMillis(), false)
     Column(Modifier.fillMaxSize().background(AppTheme.colors.bg)) {
@@ -911,7 +839,7 @@ private fun HomeScreen() {
             HomeCreateActions(false, {}, {}, {}, {}, {}, {}, {})
             HomeRecentGroup(listOf(latest), {}, {}, {}, {}, {}, {}, {})
         }
-        HomeNavigation("home", {}, {}, {}, {})
+        HomeNavigation("home", {}, {}, {})
     }
 }
 

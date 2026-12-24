@@ -1,6 +1,5 @@
 ﻿package com.a4sizepaper.typing.texttopdf.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
@@ -10,8 +9,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val FluentBlueLight = Color(0xFF0F6CBD)
-val FluentBlueDark = Color(0xFF479EF5)
+val FluentBlueLight = Color(0xFFC81E26)
+val FluentBlueDark = Color(0xFFFF9C9A)
 val FluentTeal = Color(0xFF008272)
 
 val Blue = FluentBlueLight
@@ -24,7 +23,8 @@ private fun fluentText(size: Int, line: Int, weight: FontWeight = FontWeight.Nor
         fontSize = size.sp,
         lineHeight = line.sp,
         fontWeight = weight,
-        letterSpacing = 0.sp,
+        // Larger text is set slightly tighter; Hindi keeps its natural spacing at body sizes.
+        letterSpacing = if (size >= 20) (-0.2).sp else 0.sp,
     )
 
 private val FluentTypography =
@@ -32,8 +32,8 @@ private val FluentTypography =
         displayLarge = fluentText(48, 56, FontWeight.SemiBold),
         displayMedium = fluentText(40, 48, FontWeight.SemiBold),
         displaySmall = fluentText(32, 40, FontWeight.SemiBold),
-        headlineLarge = fluentText(28, 36, FontWeight.SemiBold),
-        headlineMedium = fluentText(24, 32, FontWeight.SemiBold),
+        headlineLarge = fluentText(30, 38, FontWeight.Bold),
+        headlineMedium = fluentText(24, 32, FontWeight.Bold),
         headlineSmall = fluentText(20, 28, FontWeight.SemiBold),
         titleLarge = fluentText(20, 28, FontWeight.SemiBold),
         titleMedium = fluentText(16, 24, FontWeight.SemiBold),
@@ -51,7 +51,8 @@ val LocalHindi = staticCompositionLocalOf { false }
 
 @Composable
 fun LekhakTheme(mode: String, language: String, content: @Composable () -> Unit) {
-    val dark = mode == "dark" || (mode == "system" && isSystemInDarkTheme())
+    // Dark only when the person picks it. Older installs stored "system", which now means light as well.
+    val dark = mode == "dark"
     val view = androidx.compose.ui.platform.LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -76,11 +77,11 @@ fun LekhakTheme(mode: String, language: String, content: @Composable () -> Unit)
     ) {
         val fluentShapes =
             Shapes(
-                extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
-                small = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                medium = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                large = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+                small = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                medium = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                large = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
             )
         MaterialTheme(
             colorScheme = appColorScheme(dark),

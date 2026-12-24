@@ -7,12 +7,20 @@ internal class AdsRequestGate(private val enabled: Boolean) {
 
     private var consentAllowsAds = false
     private var sdkReady = false
+    private var proSuppressed = false
     private var closed = false
     val canRequest: Boolean
-        get() = enabled && !closed && consentAllowsAds && sdkReady
+        get() = enabled && !closed && !proSuppressed && consentAllowsAds && sdkReady
 
     val canInitialize: Boolean
-        get() = enabled && !closed && consentAllowsAds
+        get() = enabled && !closed && !proSuppressed && consentAllowsAds
+
+    fun setProSuppressed(suppressed: Boolean): Boolean {
+        if (closed || proSuppressed == suppressed) return false
+        proSuppressed = suppressed
+        generation++
+        return true
+    }
 
     fun beginConsent(): Long {
         generation++

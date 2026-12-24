@@ -1,5 +1,17 @@
 package com.a4sizepaper.typing.texttopdf.ui
 
+import com.a4sizepaper.typing.texttopdf.scannerpdf.data.DeviceDocRepository
+import com.a4sizepaper.typing.texttopdf.scannerpdf.model.DocType
+import com.a4sizepaper.typing.texttopdf.scannerpdf.model.DocumentItem
+import com.a4sizepaper.typing.texttopdf.scannerpdf.model.SuiteNavTab
+import com.a4sizepaper.typing.texttopdf.scannerpdf.screens.SuiteHomeScreen
+import com.a4sizepaper.typing.texttopdf.scannerpdf.screens.SuiteOfficeViewerScreen
+import com.a4sizepaper.typing.texttopdf.scannerpdf.screens.SuitePdfPageManagerScreen
+import com.a4sizepaper.typing.texttopdf.scannerpdf.screens.SuitePdfViewerScreen
+import com.a4sizepaper.typing.texttopdf.scannerpdf.screens.SuiteScannerOcrScreen
+import com.a4sizepaper.typing.texttopdf.scannerpdf.screens.SuiteToolResultScreen
+import java.io.File
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +50,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,24 +73,29 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.a4sizepaper.typing.texttopdf.BuildConfig
 import com.a4sizepaper.typing.texttopdf.ads.AdBanner
 import com.a4sizepaper.typing.texttopdf.ads.AdsController
+import com.a4sizepaper.typing.texttopdf.billing.BillingController
+import com.a4sizepaper.typing.texttopdf.billing.ProFeature
 import com.a4sizepaper.typing.texttopdf.data.*
 import com.a4sizepaper.typing.texttopdf.domain.*
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LekhakApp(model: MainViewModel, ads: AdsController) {
+fun LekhakApp(model: MainViewModel, ads: AdsController, billing: BillingController) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val adsState by ads.state.collectAsStateWithLifecycle()
+    val billingState by billing.state.collectAsStateWithLifecycle()
+    val isPro = billingState.isPro
     val prefs by model.prefs.collectAsStateWithLifecycle()
     val ready by model.recovered.collectAsStateWithLifecycle()
     val p = prefs
     if (p == null || !ready) {
-        LekhakTheme("system", "en") {
+        LekhakTheme("light", "en") {
             Box(
                 Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                 contentAlignment = Alignment.Center,
@@ -87,10 +105,19 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
         }
         return
     }
-    LaunchedEffect(ads, lifecycle) {
+    LaunchedEffect(billing, lifecycle) {
         lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
-        (context as? android.app.Activity)?.let(ads::start)
+        billing.start()
     }
+    LaunchedEffect(ads, billingState.isPro, lifecycle) {
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        val activity = context as? android.app.Activity
+        ads.setProActive(billingState.isPro, activity)
+        if (!billingState.isPro && activity != null) {
+            ads.start(activity)
+        }
+    }
+    SideEffect { com.a4sizepaper.typing.texttopdf.scannerpdf.SuiteLanguage.hindi = p.language == "hi" }
     CompositionLocalProvider(LocalDocumentPreview provides model::previewParagraphs) {
         LekhakTheme(p.theme, p.language) {
             val docs by model.documents.collectAsStateWithLifecycle()
@@ -107,23 +134,197 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
             val viewingImportedPdf by model.viewingImportedPdf.collectAsStateWithLifecycle()
             var tab by rememberSaveable { mutableStateOf("home") }
             var screen by rememberSaveable { mutableStateOf("main") }
-            val canShowAppOpen = rememberUpdatedState(
-                p.onboarded && screen == "main" && pendingImport == null && sharedPhotos.isEmpty() && !importing &&
-                    !exporting && viewingImportedPdf == null
-            )
-            androidx.compose.runtime.DisposableEffect(ads, lifecycle, context) {
-                var returningFromBackground = false
-                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    when (event) {
-                        Lifecycle.Event.ON_STOP -> returningFromBackground = true
-                        Lifecycle.Event.ON_RESUME -> {
-                            if (returningFromBackground && canShowAppOpen.value) {
-                                (context as? android.app.Activity)?.let { ads.showAppOpenAdIfAvailable(it) }
-                            }
-                            returningFromBackground = false
+            val suiteRepo = remember(context) { DeviceDocRepository(context) }
+            var suiteDocs by remember { mutableStateOf<List<DocumentItem>>(emptyList()) }
+            var suiteLoading by remember { mutableStateOf(false) }
+            val suiteBookmarks by suiteRepo.bookmarksFlow.collectAsStateWithLifecycle(initialValue = emptySet())
+            val suiteRecents by suiteRepo.recentPathsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+            val suiteScope = rememberCoroutineScope()
+            fun refreshSuiteDocs() {
+                suiteScope.launch {
+                    suiteLoading = true
+                    suiteDocs = suiteRepo.scanDocuments()
+                    suiteLoading = false
+                }
+            }
+            LaunchedEffect(p.onboarded, screen) {
+                if (p.onboarded && screen == "main") refreshSuiteDocs()
+            }
+            var suiteViewerPath by rememberSaveable { mutableStateOf<String?>(null) }
+            var suiteViewerTitle by rememberSaveable { mutableStateOf<String?>(null) }
+            var suiteViewerEditMode by rememberSaveable { mutableStateOf(false) }
+            var suiteOfficePath by rememberSaveable { mutableStateOf<String?>(null) }
+            var suiteTextPath by rememberSaveable { mutableStateOf<String?>(null) }
+            var suitePageMgrPath by rememberSaveable { mutableStateOf<String?>(null) }
+            var suitePageMgrReturn by rememberSaveable { mutableStateOf("main") }
+            var suiteNavTab by rememberSaveable { mutableStateOf(SuiteNavTab.ALL) }
+            var suiteScanIdCard by rememberSaveable { mutableStateOf(false) }
+            var suiteResultTitle by rememberSaveable { mutableStateOf("") }
+            var suiteResultPath by rememberSaveable { mutableStateOf<String?>(null) }
+            var suiteResultOrigBytes by rememberSaveable { mutableStateOf(-1L) }
+            var suiteScannerInitialFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+            val externalDocReq by model.externalDocRequest.collectAsStateWithLifecycle()
+            val sharedScannerFiles by model.sharedScannerImages.collectAsStateWithLifecycle()
+            var approvedExternal by remember { mutableStateOf<Long?>(null) }
+            var suiteViewerSession by remember { mutableIntStateOf(0) }
+            val externalRequest = externalDocReq?.id ?: pendingImport?.takeIf { it.external }?.id
+            // The scanner and page manager hold unsaved pages too, and nothing keeps those for later.
+            val leavesUnsavedPages = screen == "suite_scanner" || screen == "suite_page_manager" || screen == "suite_text"
+            val confirmExternal = p.onboarded && ((screen == "editor" && current != null) || leavesUnsavedPages) &&
+                externalRequest != null && externalRequest != approvedExternal
+            fun dismissExternal() {
+                externalDocReq?.let { model.clearExternalDocRequest(it.id) }
+                    ?: pendingImport?.takeIf { it.external }?.let { model.pendingImport.compareAndSet(it, null) }
+            }
+            if (confirmExternal) {
+                SoftDialog(
+                    onDismissRequest = ::dismissExternal,
+                    title = { Text(tr("Open another document?", "दूसरा दस्तावेज़ खोलें?")) },
+                    text = {
+                        Text(
+                            if (leavesUnsavedPages) tr("Pages you have not saved here will be lost.", "यहाँ जो पेज सेव नहीं हुए हैं, वे हट जाएँगे।")
+                            else tr("Save your current edits before opening the file.", "नई फ़ाइल खोलने से पहले मौजूदा बदलाव सेव करें।")
+                        )
+                    },
+                    confirmButton = {
+                        DialogConfirm(onClick = { approvedExternal = externalRequest }) {
+                            Text(if (leavesUnsavedPages) tr("Open", "खोलें") else tr("Save and open", "सेव करके खोलें"))
                         }
-                        else -> Unit
+                    },
+                    dismissButton = {
+                        DialogCancel(onClick = ::dismissExternal) { Text(if (leavesUnsavedPages) tr("Stay here", "यहीं रहें") else tr("Keep editing", "लिखना जारी रखें")) }
+                    },
+                )
+            }
+            val externalSaveError = tr(
+                "Your current changes could not be saved. Try saving again before opening another file.",
+                "मौजूदा बदलाव सेव नहीं हुए। दूसरी फ़ाइल खोलने से पहले फिर से सेव करें।",
+            )
+            suspend fun flushBeforeExternalOpen(): Boolean {
+                try {
+                    model.flush()
+                    return true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    model.error.value = externalSaveError
+                    return false
+                }
+            }
+            var openingFile by remember { mutableStateOf(false) }
+            suspend fun openingAd() {
+                val activity = context as? android.app.Activity
+                if (isPro || activity == null) return
+                openingFile = true
+                try {
+                    ads.showWhileOpening(activity)
+                } finally {
+                    openingFile = false
+                }
+            }
+            if (openingFile) androidx.compose.ui.window.Dialog({}, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                Surface(Modifier.fillMaxSize(), color = AppTheme.colors.bg) {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = AppTheme.colors.accent)
+                        Spacer(Modifier.height(16.dp))
+                        Text(tr("Opening your file…", "आपकी फ़ाइल खुल रही है…"), color = AppTheme.colors.ink)
                     }
+                }
+            }
+            val atHome = androidx.compose.runtime.rememberUpdatedState(p.onboarded && !isPro && screen == "main" && externalDocReq == null && pendingImport == null)
+            androidx.compose.runtime.DisposableEffect(ads, lifecycle, context) {
+                var leftAt = 0L
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) leftAt = android.os.SystemClock.elapsedRealtime()
+                    // A trip to the file picker, share sheet or Google Play is not "coming back to the app".
+                    if (event == Lifecycle.Event.ON_RESUME && leftAt > 0L) {
+                        val away = android.os.SystemClock.elapsedRealtime() - leftAt
+                        leftAt = 0L
+                        if (away > 60_000L && atHome.value) (context as? android.app.Activity)?.let { ads.showOnReturn(it) }
+                    }
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
+            LaunchedEffect(externalDocReq, p.onboarded, approvedExternal) {
+                val req = externalDocReq ?: return@LaunchedEffect
+                if (!p.onboarded || confirmExternal) return@LaunchedEffect
+                if (screen == "editor" && !flushBeforeExternalOpen()) {
+                    model.clearExternalDocRequest(req.id)
+                    return@LaunchedEffect
+                }
+                openingAd()
+                val result = suiteRepo.importUriDetailed(req.uri)
+                result.onSuccess { item ->
+                    refreshSuiteDocs()
+                    suiteRepo.recordRecent(item.path)
+                    if (item.type == DocType.PDF) {
+                        suiteViewerPath = item.path
+                        suiteViewerTitle = item.name
+                        suiteViewerEditMode = false
+                        // Marks, search and position belong to the file that was open before.
+                        suiteViewerSession++
+                        screen = "suite_viewer"
+                    } else {
+                        suiteOfficePath = item.path
+                        screen = "suite_office"
+                    }
+                }.onFailure { err ->
+                    model.error.value =
+                        if (p.language == "hi") "यह फ़ाइल नहीं खुल सकी। फ़ाइल खराब है या इस तरह की फ़ाइल समर्थित नहीं है।"
+                        else "Could not open this file: ${err.message ?: "unsupported format"}"
+                }
+                model.clearExternalDocRequest(req.id)
+            }
+            LaunchedEffect(sharedScannerFiles, p.onboarded) {
+                if (p.onboarded && sharedScannerFiles.isNotEmpty()) {
+                    suiteScannerInitialFiles = sharedScannerFiles
+                    model.clearSharedScannerImages()
+                    screen = "suite_scanner"
+                }
+            }
+            var proPaywallFeature by remember { mutableStateOf<ProFeature?>(null) }
+            var pendingProAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+            // One rewarded ad opens one Pro feature for a while; Pro removes both the limit and the ads.
+            val rewardPasses = remember { mutableStateMapOf<ProFeature, Long>() }
+            fun hasAccess(feature: ProFeature): Boolean =
+                billing.state.value.isPro ||
+                    (rewardPasses[feature] ?: 0L) > android.os.SystemClock.elapsedRealtime()
+            fun openProPaywall(feature: ProFeature, onUnlocked: (() -> Unit)? = null) {
+                billing.clearStatus()
+                if (feature != ProFeature.AD_FREE) ads.preloadRewarded()
+                pendingProAction = onUnlocked
+                proPaywallFeature = feature
+            }
+            fun requirePro(feature: ProFeature, action: () -> Unit) {
+                if (hasAccess(feature)) action() else openProPaywall(feature, action)
+            }
+            fun editPdfTextCopy(path: String) = requirePro(ProFeature.EDIT_PDF) {
+                model.editPdfText(File(path)) { screen = "editor" }
+            }
+            fun openSuitePageManager(path: String) = requirePro(ProFeature.PDF_TOOLS) {
+                suitePageMgrPath = path
+                if (screen != "suite_page_manager") suitePageMgrReturn = screen
+                screen = "suite_page_manager"
+            }
+            fun openSuiteMarkup(path: String) = requirePro(ProFeature.ANNOTATE_PDF) {
+                suiteViewerPath = path
+                suiteViewerTitle = suiteDocs.firstOrNull { it.path == path }?.name ?: File(path).name
+                suiteViewerEditMode = true
+                screen = "suite_viewer"
+            }
+            LaunchedEffect(isPro) {
+                if (isPro && proPaywallFeature != null) {
+                    proPaywallFeature = null
+                    val pending = pendingProAction
+                    pendingProAction = null
+                    pending?.invoke()
+                }
+            }
+            val currentMainScreen = rememberUpdatedState(p.onboarded && screen == "main")
+            androidx.compose.runtime.DisposableEffect(lifecycle, context) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME && currentMainScreen.value) refreshSuiteDocs()
                 }
                 lifecycle.addObserver(observer)
                 onDispose { lifecycle.removeObserver(observer) }
@@ -131,7 +332,6 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
             var selectedTemplate by rememberSaveable { mutableStateOf<String?>(null) }
             var search by rememberSaveable { mutableStateOf("") }
             var templateCategory by rememberSaveable { mutableStateOf<String?>(null) }
-            val templateCategories = remember { Templates.all.map { it.category }.distinct().sorted() }
             val homeListState = rememberLazyListState()
             var homeSearchVisible by rememberSaveable { mutableStateOf(false) }
             val homeSearchFocus = remember { FocusRequester() }
@@ -204,17 +404,20 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                 else confirmHomeExit = true
             }
             if (confirmHomeExit && p.onboarded && screen == "main" && tab == "home") {
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { confirmHomeExit = false },
                     title = { Text(tr("Exit A4 Paper Typing?", "A4 Paper Typing से बाहर निकलें?")) },
+                    text = if (isPro) null else {
+                        { com.a4sizepaper.typing.texttopdf.ads.ExitNativeAd(ads) }
+                    },
                     confirmButton = {
-                        TextButton(onClick = {
+                        DialogConfirm(onClick = {
                             confirmHomeExit = false
                             homeActivity?.finish()
                         }) { Text(tr("Exit", "बाहर निकलें")) }
                     },
                     dismissButton = {
-                        TextButton(onClick = { confirmHomeExit = false }) {
+                        DialogCancel(onClick = { confirmHomeExit = false }) {
                             Text(tr("Stay", "यहीं रहें"))
                         }
                     },
@@ -252,6 +455,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                 rememberSaveable(current?.id) { mutableStateOf(model.importNotice.value != null) }
             var pdfAction by rememberSaveable { mutableStateOf<String?>(null) }
             var awaitingPdf by rememberSaveable { mutableStateOf(false) }
+            var completedPdfPath by rememberSaveable { mutableStateOf<String?>(null) }
             var externalPdfPath by rememberSaveable { mutableStateOf<String?>(null) }
             var pdfReturnScreen by rememberSaveable { mutableStateOf("main") }
             var pdfPagesDialog by remember { mutableStateOf<ImportedPdfEntry?>(null) }
@@ -269,6 +473,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                 photoPdfId = entry.id
                 externalPdfPath = null
                 awaitingPdf = false
+                completedPdfPath = model.pdf.value?.file?.path
                 pdfAction = null
                 screen = "pdf"
             }
@@ -279,32 +484,18 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                     model.buildPhotoPdf(photos, onReady = showPhotoPdf)
                 }
             }
-            val documentScanner =
-                rememberDocumentScanner(
-                    pageLimit = photoPdf?.let { (50 - it.pages).coerceAtLeast(1) } ?: scanPageLimit,
-                    enhancedCleanup = scanCleanup,
-                    allowGallery = photoPdf == null && scanGallery,
-                    blocked = importing || exporting,
-                    active = screen == "main" || screen == "scanner" || screen == "pdfTools" || photoPdf != null,
-                    language = p.language,
-                    onPdf = scanResult@{ uri, pages ->
-                        if (appendCamera && photoPdf != null) {
-                            appendCamera = false
-                            model.buildPhotoPdf(emptyList(), photoPdf, uri to pages, showPhotoPdf)
-                            return@scanResult
-                        }
-                        appendCamera = false
-                        val returnScreen = screen
-                        model.importScan(uri, pages) {
-                            selectedTemplate = null
-                            awaitingPdf = false
-                            pdfAction = null
-                            pdfReturnScreen = returnScreen
-                            screen = "pdf"
-                        }
-                    },
-                    onError = { model.error.value = it },
-                )
+            val startIdCardScanner: () -> Unit = {
+                appendCamera = false
+                suiteScannerInitialFiles = emptyList()
+                suiteScanIdCard = true
+                screen = "suite_scanner"
+            }
+            val startScanner: () -> Unit = {
+                appendCamera = false
+                suiteScanIdCard = false
+                suiteScannerInitialFiles = emptyList()
+                screen = "suite_scanner"
+            }
             val wordPicker =
                 rememberLauncherForActivityResult(FilteredDocumentContract()) { uri ->
                     uri?.let { model.offerImport(it, ImportFormat.WORD) }
@@ -325,6 +516,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                     model.compressPdf(it) {
                         pdfAction = null
                         pdfReturnScreen = "pdfTools"
+                        completedPdfPath = model.pdf.value?.file?.path
                         screen = "pdf"
                     }
                 }
@@ -333,7 +525,8 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
             val mergePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
                 if (uris.isNotEmpty()) {
                     if (uris.size in 2..12) mergeFiles = ArrayList(uris)
-                    else model.error.value = "Choose 2–12 PDF files."
+                    else model.error.value =
+                        if (p.language == "hi") "2 से 12 PDF फ़ाइलें चुनें।" else "Choose 2–12 PDF files."
                 }
             }
             val anyPicker =
@@ -355,7 +548,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
             }
             val openImage = { appendGallery = false; pickPhotos() }
             if (addPhotoPages && photoPdf != null) {
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { addPhotoPages = false },
                     title = { Text(tr("Add pages", "पेज जोड़ें")) },
                     text = {
@@ -365,24 +558,33 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                                 appendGallery = true
                                 pickPhotos()
                             }) { Text(tr("From gallery", "गैलरी से")) }
-                            TextButton(enabled = documentScanner.available, onClick = {
+                            TextButton(onClick = {
                                 addPhotoPages = false
+                                startScanner()
                                 appendCamera = true
-                                documentScanner.start()
                             }) { Text(tr("Scan with camera", "कैमरे से स्कैन करें")) }
                         }
                     },
-                    confirmButton = { TextButton(onClick = { addPhotoPages = false }) { Text(tr("Cancel", "रद्द करें")) } },
+                    confirmButton = { DialogConfirm(onClick = { addPhotoPages = false }) { Text(tr("Cancel", "रद्द करें")) } },
                 )
             }
             val openExcel = { excelPicker.launch(ImportFormat.EXCEL.mimeTypes) }
             val openPdf = { pdfPicker.launch(ImportFormat.PDF.mimeTypes) }
             val openWord = { wordPicker.launch(ImportFormat.WORD.mimeTypes) }
+            val openAnyImport = { anyPicker.launch(ImportFormat.allMimeTypes) }
+            val openMerge = { mergePicker.launch(ImportFormat.PDF.mimeTypes) }
+            val openCompress = { compressPicker.launch(ImportFormat.PDF.mimeTypes) }
             val spreadsheet by model.spreadsheet.collectAsStateWithLifecycle()
             var spreadsheetReturn by rememberSaveable { mutableStateOf("main") }
-            LaunchedEffect(pendingImport, p.onboarded) {
+            LaunchedEffect(pendingImport, p.onboarded, approvedExternal, externalDocReq) {
                 if (p.onboarded)
                     pendingImport?.let { request ->
+                        if (request.external && (externalDocReq != null || confirmExternal)) return@let
+                        if (request.external && screen == "editor" && !flushBeforeExternalOpen()) {
+                            model.pendingImport.compareAndSet(request, null)
+                            return@let
+                        }
+                        if (request.external) openingAd()
                         if (request.format == ImportFormat.EXCEL) {
                             val origin = if (screen == "pdfTools") "pdfTools" else "main"
                             model.openSpreadsheet(request) {
@@ -397,10 +599,11 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         model.importFile(request) { isPdf ->
                             offerDefaultViewerPrompt(request.external)
                             selectedTemplate = null
+                            searchPopup = false
                             if (isPdf) {
                                 externalPdfPath = if (request.external) model.pdf.value?.file?.path else null
                                 awaitingPdf = false
-                                pdfAction = if (request.openPdfMarkup) "sign" else null
+                                pdfAction = null
                                 pdfReturnScreen = if (screen == "pdfTools") "pdfTools" else "main"
                                 screen = "pdf"
                                 if (pageTool != PdfPageTool.Manage) {
@@ -423,39 +626,285 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
 
             LaunchedEffect(pdf, exporting) {
                 if (awaitingPdf && pdf != null && !exporting) {
+                    completedPdfPath = pdf?.file?.path
                     screen = "pdf"
                     awaitingPdf = false
                 }
             }
-            LaunchedEffect(current) { if (screen == "editor" && current == null) screen = "main" }
+            // After process death the saved screen name can outlive its content.
+            LaunchedEffect(current, pdf, spreadsheet, exporting, importing) {
+                val lost = when (screen) {
+                    "editor" -> current == null
+                    "pdf" -> pdf == null && !exporting && !awaitingPdf
+                    "spreadsheet" -> spreadsheet == null && !importing
+                    else -> false
+                }
+                if (lost) screen = "main"
+            }
+            LaunchedEffect(screen, suiteViewerPath, suiteOfficePath, suitePageMgrPath, suiteTextPath, suiteResultPath) {
+                val path = when (screen) {
+                    "suite_viewer" -> suiteViewerPath
+                    "suite_office" -> suiteOfficePath
+                    "suite_page_manager" -> suitePageMgrPath
+                    "suite_text" -> suiteTextPath
+                    "suite_result" -> suiteResultPath
+                    else -> return@LaunchedEffect
+                }
+                val exists = path != null && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { File(path).isFile }
+                if (!exists) {
+                    model.error.value =
+                        if (p.language == "hi") "यह फ़ाइल अब उपलब्ध नहीं है।" else "This file is no longer available."
+                    screen = "main"
+                }
+            }
+            val sharedText by model.sharedText.collectAsStateWithLifecycle()
+            LaunchedEffect(sharedText, p.onboarded) {
+                val text = sharedText ?: return@LaunchedEffect
+                if (!p.onboarded) return@LaunchedEffect
+                model.sharedText.value = null
+                if (screen == "editor" && !flushBeforeExternalOpen()) return@LaunchedEffect
+                model.createFromText(text) { screen = "editor" }
+            }
+            /** Leaving a finished result is a natural pause, so it is where a full-screen ad belongs. */
+            fun leaveResult(next: () -> Unit) {
+                val activity = context as? android.app.Activity
+                if (!isPro && activity != null) ads.afterSavedPdf(activity, next) else next()
+            }
+            // Closing a file after really using it is a pause too; a quick look is not.
+            var openedAt by remember { mutableLongStateOf(0L) }
+            LaunchedEffect(screen) { openedAt = android.os.SystemClock.elapsedRealtime() }
+            fun closeFile() {
+                val home = { screen = "main" }
+                if (android.os.SystemClock.elapsedRealtime() - openedAt < 20_000L) home() else leaveResult(home)
+            }
+            val adsReady = ads.state.collectAsStateWithLifecycle().value.requestReady
+            LaunchedEffect(screen, adsReady) {
+                if (!isPro && screen in setOf("suite_viewer", "suite_office", "spreadsheet", "suite_result", "suite_scanner", "suite_page_manager", "suite_text", "editor", "pdf")) {
+                    ads.prepareInterstitial()
+                }
+            }
+            var keepOcrText by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(keepOcrText) {
+                keepOcrText?.let { text ->
+                    keepOcrText = null
+                    suiteScannerInitialFiles = emptyList()
+                    model.createFromText(text) { screen = "editor" }
+                }
+            }
             if (!p.onboarded) {
-                Onboarding(ads, p.language) { language ->
-                    model.preferences(p.copy(language = language, onboarded = true))
+                LaunchedEffect(adsReady) { if (adsReady && !isPro) ads.prepareWelcome() }
+                Onboarding(p.language) { language ->
+                    val start = { model.preferences(p.copy(language = language, onboarded = true)) }
+                    val activity = context as? android.app.Activity
+                    if (activity != null && !isPro) ads.afterWelcome(activity, start) else start()
                 }
                 return@LekhakTheme
             }
-            if (screen == "scanner") {
-                ScannerScreen(
-                    pageLimit = scanPageLimit,
-                    onPageLimit = { scanPageLimit = it },
-                    enhancedCleanup = scanCleanup,
-                    onCleanup = { scanCleanup = it },
-                    allowGallery = scanGallery,
-                    onGallery = { scanGallery = it },
-                    preparing = documentScanner.busy || importing,
-                    available = documentScanner.available,
-                    onBack = {
-                        documentScanner.cancelPreparation()
-                        screen = "main"
+            // Camera, editor and page views draw their own content and must not be faded.
+            Box(Modifier.fillMaxSize().easeInOn(screen, still = screen == "suite_scanner" || screen == "editor" || screen == "pdf")) {
+            if (screen == "suite_scanner") {
+                val leaveScanner = {
+                    val addingToPdf = appendCamera && pdf != null
+                    appendCamera = false
+                    suiteScannerInitialFiles = emptyList()
+                    screen = if (addingToPdf) "pdf" else "main"
+                }
+                BackHandler(onBack = leaveScanner)
+                SuiteScannerOcrScreen(
+                    outputDir = suiteRepo.getAppOutputDir(),
+                    initialFiles = suiteScannerInitialFiles,
+                    startWithIdCard = suiteScanIdCard && suiteScannerInitialFiles.isEmpty(),
+                    onEditText = { keepOcrText = it },
+                    onBack = leaveScanner,
+                    onOperationComplete = scanned@{ title, path, origBytes ->
+                        suiteScannerInitialFiles = emptyList()
+                        val target = viewingImportedPdf?.takeIf { appendCamera && it.id == photoPdfId }
+                        appendCamera = false
+                        if (target != null) {
+                            screen = "pdf"
+                            suiteScope.launch {
+                                val scan = File(path)
+                                try {
+                                    val (copy, pages) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        val staged = File.createTempFile("append-scan-", ".pdf", context.cacheDir)
+                                        scan.copyTo(staged, overwrite = true)
+                                        staged to com.a4sizepaper.typing.texttopdf.scannerpdf.pdf.PdfToolkitEngine.getPageCount(staged)
+                                    }
+                                    // The separate scan stays in the library unless its pages really were added.
+                                    model.buildPhotoPdf(emptyList(), target, android.net.Uri.fromFile(copy) to pages) { entry ->
+                                        scan.delete()
+                                        showPhotoPdf(entry)
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    model.error.value =
+                                        if (p.language == "hi") "पेज नहीं जुड़ सके। स्कैन आपकी फ़ाइलों में सेव है।"
+                                        else "The pages could not be added. The scan is saved in your files."
+                                }
+                            }
+                            return@scanned
+                        }
+                        refreshSuiteDocs()
+                        suiteResultTitle = title
+                        suiteResultPath = path
+                        suiteResultOrigBytes = origBytes
+                        screen = "suite_result"
                     },
-                    onScan = documentScanner.start,
-                    onImportPdf = openPdf,
+                )
+            } else if (screen == "suite_viewer" && suiteViewerPath != null) {
+                BackHandler { closeFile() }
+                val markupAllowed = remember(suiteViewerEditMode, isPro) { hasAccess(ProFeature.ANNOTATE_PDF) }
+                LaunchedEffect(suiteViewerEditMode, isPro) {
+                    if (suiteViewerEditMode && !markupAllowed) {
+                        suiteViewerEditMode = false
+                        openProPaywall(ProFeature.ANNOTATE_PDF) { suiteViewerEditMode = true }
+                    }
+                }
+                androidx.compose.runtime.key(suiteViewerSession) { SuitePdfViewerScreen(
+                    filePath = suiteViewerPath!!,
+                    displayTitle = suiteViewerTitle,
+                    allPdfs = remember(suiteDocs) { suiteDocs.filter { it.type == DocType.PDF } },
+                    isBookmarked = suiteBookmarks.contains(suiteViewerPath),
+                    startInEditMode = suiteViewerEditMode && markupAllowed,
+                    onProAction = ::requirePro,
+                    adBanner = {
+                        if (!isPro) AdBanner(ads, Modifier.fillMaxWidth(), p.language, visible = true)
+                    },
+                    onToggleBookmark = {
+                        val path = suiteViewerPath ?: return@SuitePdfViewerScreen
+                        suiteScope.launch { suiteRepo.toggleBookmark(path) }
+                    },
+                    onBack = { closeFile() },
+                    onOpenTextEditor = ::editPdfTextCopy,
+                    onOpenPageManager = ::openSuitePageManager,
+                    onSavedNewFile = { newPath ->
+                        refreshSuiteDocs()
+                        suiteViewerPath = newPath
+                        suiteViewerTitle = File(newPath).name
+                        suiteScope.launch { suiteRepo.recordRecent(newPath) }
+                    },
+                    onOperationComplete = { title, path, origBytes ->
+                        refreshSuiteDocs()
+                        suiteResultTitle = title
+                        suiteResultPath = path
+                        suiteResultOrigBytes = origBytes
+                        screen = "suite_result"
+                    },
+                ) }
+            } else if (screen == "suite_office" && suiteOfficePath != null) {
+                BackHandler { closeFile() }
+                val officePath = suiteOfficePath!!
+                val officeType = remember(officePath) { DocType.fromFileName(File(officePath).name) ?: DocType.TXT }
+                SuiteOfficeViewerScreen(
+                    filePath = officePath,
+                    isBookmarked = suiteBookmarks.contains(officePath),
+                    onToggleBookmark = { suiteScope.launch { suiteRepo.toggleBookmark(officePath) } },
+                    onEditInA4 = if (officeType == DocType.DOCX || officeType == DocType.XLSX) {
+                        {
+                            model.openLocalOfficeInA4(File(officePath), officeType == DocType.XLSX) {
+                                if (officeType == DocType.XLSX) {
+                                    spreadsheetReturn = "main"
+                                    screen = "spreadsheet"
+                                } else {
+                                    importedEditorId = model.current.value?.id
+                                    editorReview = true
+                                    screen = "editor"
+                                }
+                            }
+                        }
+                    } else null,
+                    adBanner = { if (!isPro) AdBanner(ads, Modifier.fillMaxWidth(), p.language) },
+                    onMakePdf = if (officeType in listOf(DocType.DOCX, DocType.XLSX, DocType.PPTX)) {
+                        {
+                            val made = com.a4sizepaper.typing.texttopdf.scannerpdf.office.officeFileToPdf(context, File(officePath), officeType)
+                            refreshSuiteDocs()
+                            suiteResultTitle = if (p.language == "hi") "PDF बन गई" else "Converted to PDF"
+                            suiteResultPath = made.absolutePath
+                            suiteResultOrigBytes = -1L
+                            screen = "suite_result"
+                        }
+                    } else null,
+                    onBack = { closeFile() },
+                )
+            } else if (screen == "suite_page_manager" && suitePageMgrPath != null) {
+                // Go back to where it was opened from, not to whichever PDF was read earlier.
+                val leavePageManager = { screen = suitePageMgrReturn }
+                BackHandler(onBack = leavePageManager)
+                SuitePdfPageManagerScreen(
+                    filePath = suitePageMgrPath!!,
+                    onBack = leavePageManager,
+                    onSavedNewFile = { newPath ->
+                        refreshSuiteDocs()
+                        suiteViewerPath = newPath
+                        suiteViewerTitle = File(newPath).name
+                        suiteViewerEditMode = false
+                        suiteScope.launch { suiteRepo.recordRecent(newPath) }
+                        screen = "suite_viewer"
+                    },
+                )
+            } else if (screen == "suite_text" && suiteTextPath != null) {
+                com.a4sizepaper.typing.texttopdf.scannerpdf.screens.SuitePdfTextEditorScreen(
+                    filePath = suiteTextPath!!,
+                    outputDir = suiteRepo.getAppOutputDir(),
+                    onBack = { screen = "main" },
+                    onSavedNewFile = { newPath ->
+                        refreshSuiteDocs()
+                        suiteViewerPath = newPath
+                        suiteViewerTitle = File(newPath).name
+                        suiteViewerEditMode = false
+                        suiteScope.launch { suiteRepo.recordRecent(newPath) }
+                        screen = "suite_viewer"
+                    },
+                )
+            } else if (screen == "suite_result" && suiteResultPath != null) {
+                val leaveResultScreen = { leaveResult { screen = "main" } }
+                BackHandler(onBack = leaveResultScreen)
+                SuiteToolResultScreen(
+                    title = suiteResultTitle,
+                    outputFilePath = suiteResultPath!!,
+                    originalBytes = suiteResultOrigBytes,
+                    adBanner = {
+                        if (!isPro) AdBanner(ads, Modifier.fillMaxWidth(), p.language, visible = true)
+                    },
+                    onBack = leaveResultScreen,
+                    onRenamed = { old, new ->
+                        suiteResultPath = new
+                        suiteScope.launch { suiteRepo.pathMoved(old, new) }
+                    },
+                    onOpenFile = { path ->
+                        suiteScope.launch { suiteRepo.recordRecent(path) }
+                        if (DocType.fromFileName(File(path).name) == DocType.PDF) {
+                            suiteViewerPath = path
+                            suiteViewerTitle = File(path).name
+                            suiteViewerEditMode = false
+                            screen = "suite_viewer"
+                        } else {
+                            suiteOfficePath = path
+                            screen = "suite_office"
+                        }
+                    },
+                    onProAction = ::requirePro,
+                    onEditPdf = ::editPdfTextCopy,
+                    onManagePages = ::openSuitePageManager,
+                    onSplitCreated = { newPath ->
+                        refreshSuiteDocs()
+                        suiteViewerPath = newPath
+                        suiteViewerTitle = File(newPath).name
+                        suiteViewerEditMode = false
+                        suiteScope.launch { suiteRepo.recordRecent(newPath) }
+                        screen = "suite_viewer"
+                    },
                 )
             } else if (screen == "spreadsheet" && spreadsheet != null) {
+                val leaveSpreadsheet = {
+                    val back = { screen = spreadsheetReturn; model.spreadsheet.value = null }
+                    if (android.os.SystemClock.elapsedRealtime() - openedAt < 20_000L) back() else leaveResult(back)
+                }
                 SpreadsheetScreen(
                     book = checkNotNull(spreadsheet),
                     onChange = { model.spreadsheet.value = it },
-                    onBack = { screen = spreadsheetReturn; model.spreadsheet.value = null },
+                    onBack = leaveSpreadsheet,
                     onExport = { action ->
                         spreadsheet?.let { book ->
                             if (model.exportSpreadsheet(book)) {
@@ -467,26 +916,29 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                     },
                 )
             } else if (screen == "pdfTools") {
+                val leavePdfTools = { screen = "main" }
                 PdfToolsScreen(
                     busy = importing || exporting,
-                    onBack = { screen = "main" },
-                    onOpenPdf = openPdf,
-                    onSplit = { requestedPageTool = PdfPageTool.Split; openPdf() },
-                    onRemove = { requestedPageTool = PdfPageTool.Remove; openPdf() },
-                    banner = { AdBanner(ads, language = p.language) },
-                    onMerge = { mergePicker.launch(ImportFormat.PDF.mimeTypes) },
-                    onCompress = { compressPicker.launch(ImportFormat.PDF.mimeTypes) },
-                    onScan = documentScanner.start,
+                    isPro = isPro,
+                    onBack = leavePdfTools,
+                    onOpenPdf = { requirePro(ProFeature.PDF_TOOLS) { openPdf() } },
+                    onSplit = { requirePro(ProFeature.PDF_TOOLS) { requestedPageTool = PdfPageTool.Split; openPdf() } },
+                    onRemove = { requirePro(ProFeature.PDF_TOOLS) { requestedPageTool = PdfPageTool.Remove; openPdf() } },
+                    banner = { if (!isPro) AdBanner(ads, language = p.language) },
+                    onMerge = { requirePro(ProFeature.PDF_TOOLS) { openMerge() } },
+                    onCompress = { requirePro(ProFeature.PDF_TOOLS) { openCompress() } },
+                    onScan = startScanner,
                     onWord = openWord,
                     onExcel = openExcel,
                     onImage = openImage,
                 )
             } else if (screen == "editor" && current != null) {
+                val leaveEditor = { closeFile() }
                 EditorScreen(
                     model,
                     current!!,
                     p,
-                    onBack = { screen = "main" },
+                    onBack = leaveEditor,
                     onSetup = { pageSetup = true },
                     onDelete = {
                         current?.let { doc ->
@@ -503,6 +955,9 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                             awaitingPdf = true
                         }
                     },
+                    exportAdSlot = {
+                        if (!isPro) AdBanner(ads, Modifier.padding(vertical = 4.dp), p.language, inline = true)
+                    },
                 )
             } else if (screen == "pdf" && pdf != null) {
                 PdfScreen(
@@ -510,21 +965,42 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                     onEditText =
                         viewingImportedPdf?.let { entry ->
                             {
-                                model.editPdfText(entry) {
-                                    editorReview = true
-                                    screen = "editor"
+                                requirePro(ProFeature.EDIT_PDF) {
+                                    model.editPdfText(entry) {
+                                        importedEditorId = null
+                                        editorReview = false
+                                        screen = "editor"
+                                    }
                                 }
                             }
                         },
-                    onManagePages = viewingImportedPdf?.let { entry -> { activePageTool = PdfPageTool.Manage; pdfPagesDialog = entry } },
+                    onManagePages =
+                        viewingImportedPdf?.let { entry ->
+                            {
+                                requirePro(ProFeature.PDF_TOOLS) {
+                                    activePageTool = PdfPageTool.Manage
+                                    pdfPagesDialog = entry
+                                }
+                            }
+                        },
                     externalReader = photoPdf == null && (viewingImportedPdf != null || pdf!!.file.path == externalPdfPath),
                     onAddPages = photoPdf?.let { entry ->
                         { if (entry.pages < 50) addPhotoPages = true else model.error.value = photoPageLimitMessage }
                     },
-                    addingPages = importing || exporting || documentScanner.busy,
+                    addingPages = importing || exporting,
+                    isPro = isPro,
+                    canAnnotate = { hasAccess(ProFeature.ANNOTATE_PDF) },
+                    onRequirePro = { feature -> openProPaywall(feature) },
+                    completedResult = pdf?.file?.path == completedPdfPath && completedPdfPath != null,
+                    readerBanner = { visible ->
+                        if (!isPro) AdBanner(ads, Modifier.fillMaxWidth(), p.language, visible = visible)
+                    },
                     onSavedExit = { resume ->
                         val activity = context as? android.app.Activity
-                        if (activity != null && pdf!!.file.path != externalPdfPath) {
+                        val savedPath = pdf?.file?.path
+                        if (!isPro && activity != null && savedPath != null &&
+                            (savedPath == completedPdfPath || savedPath != externalPdfPath)
+                        ) {
                             ads.afterSavedPdf(activity, resume)
                         } else {
                             resume()
@@ -533,9 +1009,9 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                     initialAction = pdfAction,
                     onActionConsumed = { pdfAction = null },
                     onBack = {
+                        completedPdfPath = null
                         screen =
-                            if (pdfReturnScreen == "scanner") "scanner"
-                            else if (pdfReturnScreen == "pdfTools") "pdfTools"
+                            if (pdfReturnScreen == "pdfTools") "pdfTools"
                             else if (pdfReturnScreen == "spreadsheet" && spreadsheet != null) "spreadsheet"
                             else if (pdfReturnScreen == "editor" && current != null) "editor"
                             else "main"
@@ -544,403 +1020,243 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
             } else if (selectedTemplate != null) {
                 TemplatePreview(
                     Templates.all.first { it.id == selectedTemplate },
-                    onBack = { selectedTemplate = null },
-                ) { template, fields ->
-                    model.create(template, fields) {
+                    onBack = {
+                        selectedTemplate = null
+                        searchPopup = true
+                    },
+                    banner = { if (!isPro) AdBanner(ads, Modifier.padding(vertical = 16.dp), p.language, inline = true, inlineMaxHeight = 120) },
+                ) { template, fields, hindi ->
+                    model.create(template, fields, hindi) {
                         selectedTemplate = null
                         screen = "editor"
                     }
                 }
+            } else if (searchPopup) {
+                TemplateGallery(
+                    onBack = { searchPopup = false },
+                    onSelect = { template ->
+                        searchPopup = false
+                        selectedTemplate = template.id
+                    },
+                )
+            } else if (tab != "settings") {
+                SuiteHomeScreen(
+                    allDocuments = suiteDocs,
+                    navTab = suiteNavTab,
+                    onNavTab = { suiteNavTab = it },
+                    onOpenIdCardScanner = startIdCardScanner,
+                    onEditText = { keepOcrText = it },
+                    onPathMoved = { old, new -> suiteScope.launch { suiteRepo.pathMoved(old, new) } },
+                    recentPaths = suiteRecents,
+                    bookmarks = suiteBookmarks,
+                    isLoading = suiteLoading,
+                    latestA4Doc = docs.firstOrNull(),
+                    a4Drafts = docs,
+                    outputDir = suiteRepo.getAppOutputDir(),
+                    isPro = isPro,
+                    isHindi = p.language == "hi",
+                    adBanner = {
+                        if (!isPro) AdBanner(ads, Modifier.fillMaxWidth(), p.language, visible = true)
+                    },
+                    onRefreshDocs = { refreshSuiteDocs() },
+                    onImportUris = { uris ->
+                        // Old .doc/.xls files have no viewer; they open straight in the A4 editors.
+                        val legacy = uris.singleOrNull()?.takeIf { suiteRepo.isLegacyOffice(it) }
+                        if (legacy != null) model.offerImport(legacy)
+                        else suiteScope.launch {
+                            val results = uris.distinct().map { suiteRepo.importUriDetailed(it) }
+                            val imported = results.mapNotNull { it.getOrNull() }
+                            if (imported.isNotEmpty()) refreshSuiteDocs()
+                            val item = imported.singleOrNull()
+                            if (item != null && uris.size == 1) {
+                                suiteRepo.recordRecent(item.path)
+                                if (item.type == DocType.PDF) {
+                                    suiteViewerPath = item.path
+                                    suiteViewerTitle = item.name
+                                    suiteViewerEditMode = false
+                                    screen = "suite_viewer"
+                                } else {
+                                    suiteOfficePath = item.path
+                                    screen = "suite_office"
+                                }
+                            }
+                            if (results.any { it.isFailure }) {
+                                model.error.value = if (imported.isEmpty()) {
+                                    if (p.language == "hi") "चुनी हुई फ़ाइलें इम्पोर्ट नहीं हो सकीं।" else "Could not import the selected files."
+                                } else {
+                                    if (p.language == "hi") "कुछ फ़ाइलें इम्पोर्ट नहीं हो सकीं।" else "Some files could not be imported."
+                                }
+                            }
+                        }
+                    },
+                    onToggleBookmark = { path ->
+                        suiteScope.launch { suiteRepo.toggleBookmark(path) }
+                    },
+                    onOpenDocument = { item ->
+                        suiteScope.launch { suiteRepo.recordRecent(item.path) }
+                        if (item.type == DocType.PDF) {
+                            suiteViewerPath = item.path
+                            suiteViewerTitle = item.name
+                            suiteViewerEditMode = false
+                            screen = "suite_viewer"
+                        } else {
+                            suiteOfficePath = item.path
+                            screen = "suite_office"
+                        }
+                    },
+                    onEditInA4 = { item ->
+                        model.openLocalOfficeInA4(File(item.path), item.type == DocType.XLSX) {
+                            if (item.type == DocType.XLSX) {
+                                spreadsheetReturn = "main"
+                                screen = "spreadsheet"
+                            } else {
+                                importedEditorId = model.current.value?.id
+                                editorReview = true
+                                screen = "editor"
+                            }
+                        }
+                    },
+                    onOpenPdfTextEditor = ::editPdfTextCopy,
+                    onAddPdfText = { path -> requirePro(ProFeature.EDIT_PDF) { suiteTextPath = path; screen = "suite_text" } },
+                    onOpenPdfMarkup = ::openSuiteMarkup,
+                    onProAction = ::requirePro,
+                    onOpenPdfPageManager = ::openSuitePageManager,
+                    onOpenScanner = startScanner,
+                    onNewA4Doc = { model.create { screen = "editor" } },
+                    onOpenTemplates = { searchPopup = true },
+                    onOpenA4Doc = { doc -> model.open(doc.id) { screen = "editor" } },
+                    onRenameA4Doc = { doc, newTitle -> model.rename(doc, newTitle) },
+                    onDeleteA4Doc = { doc -> model.delete(doc) },
+                    onOpenPro = { openProPaywall(ProFeature.AD_FREE) },
+                    onOpenSettings = { tab = "settings" },
+                    onOperationComplete = { title, path, origBytes ->
+                        refreshSuiteDocs()
+                        suiteResultTitle = title
+                        suiteResultPath = path
+                        suiteResultOrigBytes = origBytes
+                        screen = "suite_result"
+                    },
+                )
             } else {
-                val librarySort = p.documentSort
-                val locale = java.util.Locale.forLanguageTag(p.language)
-                val libraryDocs = remember(docs, pendingLibraryDeletes.toList()) {
-                    docs.filterNot { it.id in pendingLibraryDeletes }
-                }
-                val visible = remember(libraryDocs, search, librarySort, locale) {
-                    val collator = java.text.Collator.getInstance(locale)
-                    val matching = libraryDocs.filter { it.title.contains(search, true) }
-                    when (librarySort) {
-                        "name" -> matching.sortedWith { a, b -> collator.compare(a.title, b.title) }
-                        "created" -> matching.sortedByDescending { it.createdAt }
-                        else -> matching.sortedByDescending { it.modifiedAt }
-                    }
-                }
                 HomeColorTheme(
-                    enabled = tab == "home" || tab == "documents" || tab == "settings",
+                    enabled = true,
                     darkTheme = AppTheme.colors == DarkColors,
                 ) {
                 Scaffold(
-                    modifier =
-                        if (tab == "home" || tab == "documents" || tab == "settings") Modifier.fillMaxSize().background(homeBackdrop())
-                        else Modifier.fillMaxSize(),
-                    containerColor =
-                        if (tab == "home" || tab == "documents" || tab == "settings") androidx.compose.ui.graphics.Color.Transparent
-                        else MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize().background(homeBackdrop()),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
-                        if (tab == "home") {
-                            Column {
-                            HomeHeader(
-                                query = search,
-                                onQuery = { search = it },
-                                unread = homeUnread,
-                                onUpdates = {
-                                    homeUpdates = true
-                                    homeUnread = false
-                                },
-                                onSettings = {
-                                    tab = "settings"
-                                    search = ""
-                                },
-                                onSearch = {
-                                    homeSearchVisible = true
-                                },
-                            )
-                            AnimatedVisibility(
-                                visible = homeSearchVisible,
-                                enter = expandVertically(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
-                                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(),
-                            ) {
-                                TextField(
-                                    value = search,
-                                    onValueChange = { search = it },
-                                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 10.dp).focusRequester(homeSearchFocus),
-                                    placeholder = { Text(tr("Find documents…", "दस्तावेज़ खोजें…")) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(28.dp),
-                                    leadingIcon = {
-                                        IconButton(onClick = { closeHomeSearch() }) {
-                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Close search", "खोज बंद करें"))
-                                        }
-                                    },
-                                    trailingIcon = {
-                                        if (search.isNotEmpty()) IconButton(onClick = { search = "" }) {
-                                            Icon(Icons.Rounded.Close, tr("Clear search", "खोज मिटाएँ"))
-                                        }
-                                    },
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    colors = TextFieldDefaults.colors(
-                                        focusedIndicatorColor = Color.Transparent,
-                                        unfocusedIndicatorColor = Color.Transparent,
-                                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                                    ),
-                                )
-                            }
-                            if (!homeSearchVisible && !importing && !exporting && !confirmHomeExit) {
-                                AdBanner(
-                                    ads,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
-                                    language = p.language,
-                                )
-                            }
-                            }
-                        }
-                    },
-                    bottomBar = {
-                        Column {
-                            HomeNavigation(
-                                tab,
-                                onScan = documentScanner.start,
-                                onPdf = { screen = "pdfTools" },
-                                onAi = {
-                                    android.widget.Toast.makeText(
-                                            context,
-                                            "AI Tools — coming soon",
-                                            android.widget.Toast.LENGTH_SHORT,
-                                        )
-                                        .show()
-                                },
-                            ) { selected ->
-                                tab = selected
-                                search = ""
-                            }
-                        }
-                    },
-                    snackbarHost = { SnackbarHost(librarySnackbar) },
-                ) { padding ->
-                    if (tab == "documents") {
-                        val pdfs = remember(importedPdfs, search, librarySort, locale) {
-                            val collator = java.text.Collator.getInstance(locale)
-                            val matching = importedPdfs.filter { it.title.contains(search, true) }
-                            when (librarySort) {
-                                "name" -> matching.sortedWith { a, b -> collator.compare(a.title, b.title) }
-                                "created" -> matching.sortedByDescending { it.createdAt }
-                                else -> matching.sortedByDescending { it.modifiedAt }
-                            }
-                        }
-                        DocumentsLibrary(
-                            modifier = Modifier.fillMaxSize().padding(padding).clipToBounds(),
-                            docs = visible,
-                            pdfs = pdfs,
-                            total = libraryDocs.size + importedPdfs.size,
-                            query = search,
-                            onQuery = { search = it },
-                            sort = librarySort,
-                            onSort = { model.libraryPreferences(sort = it) },
-                            grid = p.documentGrid,
-                            onGrid = { model.libraryPreferences(grid = it) },
-                            language = p.language,
-                            importing = importing,
-                            inlineAd = if (search.isBlank() && !importing && !exporting) {
-                                { AdBanner(ads, Modifier.padding(vertical = 16.dp), p.language, inline = true) }
-                            } else null,
-                            onImport = { anyPicker.launch(ImportFormat.allMimeTypes) },
-                            onCreate = { model.create { screen = "editor" } },
-                            onOpen = { doc -> model.open(doc.id) { screen = "editor" } },
-                            onExport = { doc, action ->
-                                model.open(doc.id) {
-                                    if (model.export()) {
-                                        pdfAction = action
-                                        pdfReturnScreen = "main"
-                                        awaitingPdf = true
-                                    }
+                        @OptIn(ExperimentalMaterial3Api::class)
+                        AppTopBar(
+                            title = { Text(tr("Settings", "सेटिंग्स")) },
+                            navigationIcon = {
+                                IconButton(onClick = { tab = "home" }) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Back", "वापस"))
                                 }
-                            },
-                            onRename = { rename = it },
-                            onDuplicate = model::duplicate,
-                            onDelete = { delete = it },
-                            pdfCard = { entry ->
-                                ImportedPdfCard(
-                                    entry,
-                                    onOpen = {
-                                        model.openImportedPdf(entry) {
-                                            pdfAction = null
-                                            pdfReturnScreen = "main"
-                                            screen = "pdf"
-                                        }
-                                    },
-                                    onShare = {
-                                        model.openImportedPdf(entry) {
-                                            pdfAction = "share"
-                                            pdfReturnScreen = "main"
-                                            screen = "pdf"
-                                        }
-                                    },
-                                    onRename = { model.renameImportedPdf(entry, it) },
-                                    onDuplicate = { model.duplicateImportedPdf(entry) },
-                                    onDelete = { model.deleteImportedPdf(entry) },
-                                )
                             },
                         )
-                    } else
+                    },
+                ) { padding ->
                     LazyColumn(
-                        state = when (tab) { "settings" -> settingsListState; else -> homeListState },
-                        modifier = if (tab == "settings" || tab == "documents" || tab == "home") Modifier.fillMaxSize().then(if (tab == "home") Modifier.nestedScroll(homeSearchPull) else Modifier).padding(
-                            top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()
-                        ).then(if (tab == "settings") Modifier.statusBarsPadding() else Modifier).clipToBounds() else Modifier.fillMaxSize().statusBarsPadding().clipToBounds(),
-                        contentPadding =
-                            PaddingValues(
-                                start = if (tab == "home") 0.dp else 20.dp,
-                                end = if (tab == "home") 0.dp else 20.dp,
-                                top = if (tab == "home") 6.dp else if (tab == "settings" || tab == "documents") 8.dp else padding.calculateTopPadding() + 8.dp,
-                                bottom = if (tab == "settings" || tab == "home") 24.dp else if (tab == "documents") 92.dp else padding.calculateBottomPadding() + 92.dp,
-                            ),
+                        state = settingsListState,
+                        modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()).clipToBounds(),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        if (tab == "home") {
-                            if (search.isBlank())
-                                insetItem(key = "home-create", contentType = "create") {
-                                    HomeCreateActions(
-                                        importing = importing,
-                                        onCreate = { model.create { screen = "editor" } },
-                                        onImport = { anyPicker.launch(ImportFormat.allMimeTypes) },
-                                        onGallery = openImage,
-                                        onMerge = { mergePicker.launch(ImportFormat.PDF.mimeTypes) },
-                                        onRemove = { requestedPageTool = PdfPageTool.Remove; openPdf() },
-                                        onCompress = { compressPicker.launch(ImportFormat.PDF.mimeTypes) },
-                                        onSplit = { requestedPageTool = PdfPageTool.Split; openPdf() },
-                                    )
-                                }
-                            val homeDocs = if (search.isBlank()) libraryDocs.take(4) else visible
-                            val homePdfs =
-                                importedPdfs
-                                    .filter { it.title.contains(search, true) }
-                                    .let { if (search.isBlank()) it.take(3) else it }
-                            if (search.isBlank())
-                                insetItem(key = "home-recent", contentType = "recent") {
-                                    HomeRecentGroup(
-                                        homeDocs,
-                                        onOpen = { doc ->
-                                            model.open(doc.id) { screen = "editor" }
-                                        },
-                                        onPdf = { doc ->
-                                            model.open(doc.id) {
-                                                if (model.export()) {
-                                                    pdfAction = null
-                                                    pdfReturnScreen = "main"
-                                                    awaitingPdf = true
-                                                }
-                                            }
-                                        },
-                                        onShare = { doc ->
-                                            model.open(doc.id) {
-                                                if (model.export()) {
-                                                    pdfAction = "share"
-                                                    pdfReturnScreen = "main"
-                                                    awaitingPdf = true
-                                                }
-                                            }
-                                        },
-                                        onRename = { rename = it },
-                                        onDuplicate = model::duplicate,
-                                        onDelete = { delete = it },
-                                        onViewAll = { tab = "documents" },
-                                    )
-                                }
-                            if (search.isNotBlank()) {
-                                insetItem {
-                                    SectionHeading(
-                                        tr("Search results", "खोज के नतीजे"),
-                                        tr("View all", "सभी देखें"),
-                                    ) {
-                                        tab = "documents"
-                                    }
-                                }
-                                if (homeDocs.isEmpty() && homePdfs.isEmpty())
-                                    insetItem { EmptyState(true) }
-                                items(homeDocs, key = { it.id }) { doc ->
-                                    DocumentCard(
-                                        doc,
-                                        { model.open(doc.id) { screen = "editor" } },
-                                        {
-                                            model.open(doc.id) {
-                                                if (model.export()) {
-                                                    pdfAction = "share"
-                                                    pdfReturnScreen = "main"
-                                                    awaitingPdf = true
-                                                }
-                                            }
-                                        },
-                                        { rename = doc },
-                                        { model.duplicate(doc) },
-                                        { delete = doc },
-                                        Modifier.padding(horizontal = 20.dp),
-                                    )
-                                }
-                            }
-                            if (homePdfs.isNotEmpty()) {
-                                insetItem {
-                                    SectionHeading(
-                                        tr("Saved PDFs", "सेव की गई PDF"),
-                                        tr("View all", "सभी देखें"),
-                                    ) {
-                                        tab = "documents"
-                                    }
-                                }
-                                items(homePdfs, key = { "pdf-${it.id}" }) { entry ->
-                                    ImportedPdfCard(
-                                        entry,
-                                        Modifier.padding(horizontal = 20.dp),
-                                        onOpen = {
-                                            model.openImportedPdf(entry) {
-                                                pdfAction = null
-                                                pdfReturnScreen = "main"
-                                                screen = "pdf"
-                                            }
-                                        },
-                                        onShare = {
-                                            model.openImportedPdf(entry) {
-                                                pdfAction = "share"
-                                                pdfReturnScreen = "main"
-                                                screen = "pdf"
-                                            }
-                                        },
-                                        onRename = { model.renameImportedPdf(entry, it) },
-                                        onDuplicate = { model.duplicateImportedPdf(entry) },
-                                        onDelete = { model.deleteImportedPdf(entry) },
-                                    )
-                                }
-                            }
-                            if (search.isBlank())
-                                insetItem(key = "home-templates", contentType = "templates") {
-                                    HomeTemplateShelf(
-                                        { model.create { screen = "editor" } },
-                                        { selectedTemplate = it.id },
-                                        { tab = "templates" },
-                                    )
-                                }
-                        }
-                        if (tab == "templates") {
-                            val filteredTemplates =
-                                Templates.all.filter {
-                                    (templateCategory == null || it.category == templateCategory) &&
-                                        "${it.name} ${it.category}".contains(search.trim(), ignoreCase = true)
-                                }
-                            item {
-                                Text(
-                                    tr("Templates", "टेम्पलेट"),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            item {
-                                Text(
-                                    tr(
-                                        "Pick a template and make it yours.",
-                                        "टेम्पलेट चुनें और अपने अनुसार बदलें।",
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            item { SearchBox(search, { search = it }, isTemplates = true) }
-                            item(key = "template-categories") {
-                                androidx.compose.foundation.lazy.LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    item {
-                                        FilterChip(templateCategory == null, { templateCategory = null }, { Text(tr("All", "सभी")) })
-                                    }
-                                    items(templateCategories) { value ->
-                                        FilterChip(templateCategory == value, { templateCategory = value }, { Text(value) })
-                                    }
-                                }
-                            }
-                            if (filteredTemplates.isEmpty()) {
-                                item {
-                                    Column {
-                                        EmptyState(searching = true)
-                                        TextButton(onClick = { search = ""; templateCategory = null }) {
-                                            Text(tr("Clear filters", "फ़िल्टर हटाएँ"))
-                                        }
-                                    }
-                                }
-                            }
-                            val templateRows = filteredTemplates.chunked(2)
-                            val showMidListAd = templateCategory == null && search.isBlank() &&
-                                !importing && !exporting && templateRows.size >= 8
-                            val firstRows = if (showMidListAd) templateRows.take(4) else templateRows
-                            items(firstRows) { row ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    row.forEach { template ->
-                                        TemplateCard(template, Modifier.weight(1f)) {
-                                            selectedTemplate = template.id
-                                        }
-                                    }
-                                    if (row.size == 1) Spacer(Modifier.weight(1f))
-                                }
-                            }
-                            if (showMidListAd) {
-                                item(key = "templates-mid-list-ad") {
-                                    AdBanner(ads, modifier = Modifier.padding(vertical = 16.dp),
-                                        language = p.language, inline = true)
-                                }
-                                items(templateRows.drop(4)) { row ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        row.forEach { template ->
-                                            TemplateCard(template, Modifier.weight(1f)) { selectedTemplate = template.id }
-                                        }
-                                        if (row.size == 1) Spacer(Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-                        if (tab == "templates" && search.isBlank() && !importing && !exporting) {
-                            item(key = "templates-ad") { AdBanner(ads, language = p.language, inline = true) }
-                        }
                         if (tab == "settings") {
-                            item { SettingsWelcome() }
+                            item {
+                                SettingsCard(tr("A4 Paper Typing Pro", "A4 Paper Typing प्रो")) {
+                                    if (!isPro) {
+                                        CompactSettingsRow(
+                                            Icons.Rounded.WorkspacePremium,
+                                            tr("Upgrade to Pro", "प्रो में अपग्रेड करें"),
+                                            tr("Edit PDF text, Annotate/Sign, Merge/Split & Ad-Free", "PDF एडिट, साइन, मर्ज/स्प्लिट और विज्ञापन-मुक्त"),
+                                            onClick = { openProPaywall(ProFeature.AD_FREE) },
+                                            trailing = { ProBadge(compact = true) },
+                                        )
+                                    } else {
+                                        val planStatus =
+                                            when {
+                                                !billingState.hasPlayEntitlement && BuildConfig.DEBUG ->
+                                                    tr("Debug Pro preview active", "डेवलपर प्रो प्रीव्यू चालू है")
+                                                billingState.activeProductId == com.a4sizepaper.typing.texttopdf.billing.ProProducts.LIFETIME_PRODUCT_ID ->
+                                                    tr("Lifetime Pro unlocked", "लाइफ़टाइम प्रो सक्रिय है")
+                                                billingState.autoRenewing ->
+                                                    tr("Active subscription · Auto-renewing", "सक्रिय सदस्यता · ऑटो-रिन्यू चालू")
+                                                else ->
+                                                    tr("Active Pro pass", "सक्रिय प्रो पास")
+                                            }
+                                        CompactSettingsRow(
+                                            Icons.Rounded.WorkspacePremium,
+                                            tr("Pro membership active", "प्रो सदस्यता सक्रिय है"),
+                                            planStatus,
+                                            trailing = { ProBadge(compact = true) },
+                                        )
+                                        if (billingState.hasPlayEntitlement &&
+                                            billingState.activeProductId == com.a4sizepaper.typing.texttopdf.billing.ProProducts.SUBSCRIPTION_ID
+                                        ) {
+                                            HorizontalDivider(color = AppTheme.colors.line)
+                                            CompactSettingsRow(
+                                                Icons.Outlined.ManageAccounts,
+                                                tr("Manage subscription", "सदस्यता प्रबंधित करें"),
+                                                tr("Change or cancel anytime in Google Play", "Google Play में कभी भी बदलें या रद्द करें"),
+                                                onClick = { billing.openManageSubscriptions(context) },
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = AppTheme.colors.line)
+                                    CompactSettingsRow(
+                                        Icons.Rounded.Refresh,
+                                        tr("Restore purchase", "खरीद बहाल करें"),
+                                        if (billingState.restoring) tr("Checking Google Play…", "Google Play जाँच रहे हैं…")
+                                        else tr("Sync active plans from Google Play", "Google Play से सक्रिय प्लान सिंक करें"),
+                                        onClick = { billing.restorePurchases() },
+                                    )
+                                    billingState.statusMessage?.let { code ->
+                                        val msg =
+                                            when (code) {
+                                                BillingController.MSG_RESTORED -> tr("Pro membership restored!", "प्रो सदस्यता वापस चालू हो गई!")
+                                                BillingController.MSG_NO_PURCHASES -> tr("No active Pro plan found for this Google account.", "इस Google खाते पर कोई सक्रिय प्रो प्लान नहीं मिला।")
+                                                BillingController.MSG_RESTORE_FAILED -> tr("Could not reach Google Play. Try again later.", "Google Play से संपर्क नहीं हो सका। बाद में प्रयास करें।")
+                                                BillingController.MSG_UNVERIFIED -> tr("This purchase could not be verified. Contact support with your order number.", "इस खरीद की पुष्टि नहीं हो सकी। ऑर्डर नंबर के साथ सपोर्ट से संपर्क करें।")
+                                                BillingController.MSG_BILLING_UNAVAILABLE -> tr("Google Play Billing is unavailable.", "Google Play Billing उपलब्ध नहीं है।")
+                                                else -> null
+                                            }
+                                        if (msg != null) {
+                                            HorizontalDivider(color = AppTheme.colors.line)
+                                            Text(
+                                                msg,
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (billingState.statusIsError) AppTheme.colors.danger else AppTheme.colors.accentText,
+                                            )
+                                        }
+                                    }
+                                    if (BuildConfig.DEBUG) {
+                                        HorizontalDivider(color = AppTheme.colors.line)
+                                        CompactSettingsRow(
+                                            Icons.Outlined.BugReport,
+                                            tr("Debug: Simulate Pro mode", "डेवलपर: प्रो मोड टेस्ट करें"),
+                                            tr("Test builds only — toggles Pro unlock", "केवल टेस्ट बिल्ड में काम करता है"),
+                                        ) {
+                                            Switch(
+                                                checked = billingState.debugOverride,
+                                                onCheckedChange = billing::setDebugOverride,
+                                                colors = SwitchDefaults.colors(
+                                                    checkedTrackColor = AppTheme.colors.accent,
+                                                    checkedThumbColor = AppTheme.colors.onAccent,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (!isPro) {
+                                item(key = "settings-ad") {
+                                    AdBanner(ads, Modifier.padding(vertical = 8.dp), p.language, inline = true, inlineMaxHeight = 120)
+                                }
+                            }
                             item {
                                 SettingsCard(tr("Preferences", "पसंद")) {
                                     CompactSettingsRow(Icons.Outlined.Language, tr("App language", "ऐप की भाषा")) {
@@ -954,21 +1270,14 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                                     CompactSettingsRow(Icons.Outlined.Palette, tr("Appearance", "थीम")) {
                                         SettingsChoices(
                                             listOf(
-                                                "system" to tr("System", "सिस्टम"),
                                                 "light" to tr("Light", "लाइट"),
                                                 "dark" to tr("Dark", "डार्क"),
                                             ),
-                                            p.theme,
-                                            icons = listOf(Icons.Outlined.PhoneAndroid, Icons.Outlined.LightMode, Icons.Outlined.DarkMode),
+                                            if (p.theme == "dark") "dark" else "light",
+                                            icons = listOf(Icons.Outlined.LightMode, Icons.Outlined.DarkMode),
                                             onSelect = { model.preferences(p.copy(theme = it)) },
                                         )
                                     }
-                                    HorizontalDivider(color = AppTheme.colors.line)
-                                    CompactSettingsRow(
-                                        Icons.Outlined.DocumentScanner,
-                                        tr("Scanner settings", "स्कैनर सेटिंग्स"),
-                                        onClick = { screen = "scanner" },
-                                    )
                                 }
                             }
                             item {
@@ -1005,7 +1314,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                                     CompactSettingsRow(
                                         Icons.Outlined.FolderOpen,
                                         tr("Manage documents", "दस्तावेज़ प्रबंधन"),
-                                        onClick = { search = ""; tab = "documents" },
+                                        onClick = { search = ""; tab = "home" },
                                     )
                                     if (pdf != null) {
                                         HorizontalDivider(color = AppTheme.colors.line)
@@ -1046,15 +1355,21 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                                     CompactSettingsRow(
                                         Icons.Outlined.Article,
                                         tr("App info and licenses", "ऐप जानकारी और लाइसेंस"),
+                                        tr("Version ${BuildConfig.VERSION_NAME}", "वर्शन ${BuildConfig.VERSION_NAME}"),
                                         onClick = { info = "about" },
                                     )
                                 }
                             }
-                            if (BuildConfig.ADS_ENABLED) item {
+                            if (BuildConfig.ADS_ENABLED && (!isPro || adsState.privacyOptionsRequired)) item {
                                 SettingsCard(tr("Advertising", "विज्ञापन")) {
                                     Column(Modifier.padding(14.dp)) {
                                         Text(
-                                            if (BuildConfig.ADS_DEMO_MODE)
+                                            if (isPro)
+                                                tr(
+                                                    "Ads removed with A4 Paper Typing Pro",
+                                                    "A4 Paper Typing प्रो के साथ विज्ञापन हटाए गए हैं",
+                                                )
+                                            else if (BuildConfig.ADS_DEMO_MODE)
                                                 tr(
                                                     "Test ads only · no earnings",
                                                     "केवल टेस्ट विज्ञापन · कमाई नहीं",
@@ -1112,51 +1427,25 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                 }
             }
             }
+            }
             if (homeUpdates)
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { homeUpdates = false },
                     title = { Text(tr("App updates", "ऐप अपडेट")) },
                     text = {
                         Text(
                             tr(
-                                "Your new Home brings writing, Word import, recent documents and templates together. PDF, spreadsheet and image import will be added in a later update.",
-                                "नए Home पर लिखना, Word फ़ाइल खोलना, हाल के दस्तावेज़ और टेम्पलेट एक साथ हैं। PDF, spreadsheet और image import आने वाले अपडेट में जुड़ेंगे।",
+                                "A4 Paper Typing brings writing, Word/Excel/PDF import & editing, CameraX OCR scanning, PDF tools and Pro features together.",
+                                "A4 Paper Typing में लिखना, Word/Excel/PDF खोलना व संपादित करना, CameraX OCR स्कैनर, PDF टूल्स और प्रो सुविधाएँ एक साथ उपलब्ध हैं।",
                             )
                         )
                     },
                     confirmButton = {
-                        TextButton(onClick = { homeUpdates = false }) {
+                        DialogConfirm(onClick = { homeUpdates = false }) {
                             Text(tr("Got it", "ठीक है"))
                         }
                     },
                 )
-            if (searchPopup) {
-                SearchPopup(
-                    docs = docs,
-                    onDismiss = { searchPopup = false },
-                    onOpenDoc = { doc ->
-                        searchPopup = false
-                        model.open(doc.id) { screen = "editor" }
-                    },
-                    onShareDoc = { doc ->
-                        searchPopup = false
-                        model.open(doc.id) {
-                            if (model.export()) {
-                                pdfAction = "share"
-                                pdfReturnScreen = "main"
-                                awaitingPdf = true
-                            }
-                        }
-                    },
-                    onRenameDoc = { doc -> rename = doc },
-                    onDuplicateDoc = { doc -> model.duplicate(doc) },
-                    onDeleteDoc = { doc -> delete = doc },
-                    onSelectTemplate = { template ->
-                        searchPopup = false
-                        selectedTemplate = template.id
-                    },
-                )
-            }
             if (pageSetup || defaultsSetup) {
                 A4Theme(darkTheme = AppTheme.colors == DarkColors) {
                     if (pageSetup && current != null)
@@ -1173,7 +1462,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
             }
             rename?.let { doc ->
                 var value by remember(doc.id) { mutableStateOf(doc.title) }
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { rename = null },
                     title = { Text(tr("Rename document", "नाम बदलें")) },
                     text = {
@@ -1185,7 +1474,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         )
                     },
                     confirmButton = {
-                        TextButton(
+                        DialogConfirm(
                             onClick = {
                                 model.rename(doc, value)
                                 rename = null
@@ -1195,12 +1484,12 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = { rename = null }) { Text(tr("Cancel", "रद्द करें")) }
+                        DialogCancel(onClick = { rename = null }) { Text(tr("Cancel", "रद्द करें")) }
                     },
                 )
             }
             delete?.let { doc ->
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { delete = null },
                     title = { Text(tr("Delete document?", "दस्तावेज़ हटाएँ?")) },
                     text = {
@@ -1212,7 +1501,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         )
                     },
                     confirmButton = {
-                        TextButton(
+                        DialogConfirm(
                             onClick = {
                                 if (screen == "editor" && current?.id == doc.id) {
                                     screen = "main"
@@ -1237,12 +1526,12 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = { delete = null }) { Text(tr("Cancel", "रद्द करें")) }
+                        DialogCancel(onClick = { delete = null }) { Text(tr("Cancel", "रद्द करें")) }
                     },
                 )
             }
             if (exporting)
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = {},
                     title = { Text(tr("Preparing your PDF", "आपका PDF बन रहा है")) },
                     text = {
@@ -1257,7 +1546,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         }
                     },
                     confirmButton = {
-                        TextButton(
+                        DialogConfirm(
                             onClick = {
                                 awaitingPdf = false
                                 model.cancelExport()
@@ -1278,6 +1567,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         model.mergePdfs(files) {
                             pdfAction = null
                             pdfReturnScreen = "pdfTools"
+                    completedPdfPath = model.pdf.value?.file?.path
                             screen = "pdf"
                         }
                     },
@@ -1289,12 +1579,13 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                     model.copyPdfPages(entry, ranges, rotation) {
                         pdfAction = null
                         if (pdfReturnScreen != "pdfTools") pdfReturnScreen = "main"
+                        completedPdfPath = model.pdf.value?.file?.path
                         screen = "pdf"
                     }
                 }
             }
             if (importing)
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = {},
                     title = { Text(tr("Opening $importLabel", "$importLabel खुल रहा है")) },
                     text = {
@@ -1309,7 +1600,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         }
                     },
                     confirmButton = {
-                        TextButton(onClick = model::cancelImport) {
+                        DialogConfirm(onClick = model::cancelImport) {
                             Text(tr("Cancel", "रद्द करें"))
                         }
                     },
@@ -1320,7 +1611,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         ),
                 )
             importNotice?.let { notices ->
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { model.importNotice.value = null },
                     title = { Text(tr("Editable copy ready", "संपादन के लिए कॉपी तैयार है")) },
                     text = {
@@ -1346,19 +1637,19 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         }
                     },
                     confirmButton = {
-                        TextButton(onClick = { model.importNotice.value = null }) {
+                        DialogConfirm(onClick = { model.importNotice.value = null }) {
                             Text(tr("Continue", "आगे बढ़ें"))
                         }
                     },
                 )
             }
             error?.let { message ->
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { model.error.value = null },
                     title = { Text(tr("Something needs attention", "ध्यान दें")) },
-                    text = { Text(message) },
+                    text = { Text(shownError(message, p.language == "hi")) },
                     confirmButton = {
-                        TextButton(
+                        DialogConfirm(
                             onClick = {
                                 model.error.value = null
                                 awaitingPdf = false
@@ -1370,7 +1661,7 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                 )
             }
             if (defaultViewerPrompt && !importing && importNotice == null) {
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { defaultViewerPrompt = false },
                     title = { Text(tr("Open files here by default?", "फ़ाइलें हमेशा इस ऐप में खोलें?")) },
                     text = { Text(tr(
@@ -1378,20 +1669,20 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         "समर्थित फ़ाइलों के लिए Android में A4 Paper Typing चुन सकते हैं।",
                     )) },
                     confirmButton = {
-                        TextButton(onClick = {
+                        DialogConfirm(onClick = {
                             defaultViewerPrompt = false
                             defaultViewerHelp = true
                         }) { Text(tr("How to set it", "सेट करने का तरीका")) }
                     },
                     dismissButton = {
-                        TextButton(onClick = { defaultViewerPrompt = false }) {
+                        DialogCancel(onClick = { defaultViewerPrompt = false }) {
                             Text(tr("Not now", "अभी नहीं"))
                         }
                     },
                 )
             }
             if (defaultViewerHelp) {
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { defaultViewerHelp = false },
                     title = { Text(tr("Make default app", "डिफ़ॉल्ट ऐप बनाएँ")) },
                     text = {
@@ -1401,21 +1692,22 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                         ))
                     },
                     confirmButton = {
-                        TextButton(onClick = {
+                        DialogConfirm(onClick = {
                             val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS)
                             runCatching { context.startActivity(intent) }.onFailure {
-                                model.error.value = "Open Android Settings and choose Apps."
+                                model.error.value =
+                                    if (p.language == "hi") "Android Settings खोलकर Apps चुनें।" else "Open Android Settings and choose Apps."
                             }
                             defaultViewerHelp = false
                         }) { Text(tr("Open app settings", "ऐप सेटिंग्स खोलें")) }
                     },
                     dismissButton = {
-                        TextButton(onClick = { defaultViewerHelp = false }) { Text(tr("Close", "बंद करें")) }
+                        DialogCancel(onClick = { defaultViewerHelp = false }) { Text(tr("Close", "बंद करें")) }
                     },
                 )
             }
             info?.let { kind ->
-                AlertDialog(
+                SoftDialog(
                     onDismissRequest = { info = null },
                     title = {
                         Text(
@@ -1432,24 +1724,62 @@ fun LekhakApp(model: MainViewModel, ads: AdsController) {
                             text =
                                 if (kind == "privacy")
                                     tr(
-                                        "A4 Paper Typing — AMAN KUMAR\nUpdated 2 November 2026\nContact: AMAKUNAR.IN@GMAIL.COM\n\nDocuments, selected photos and PDFs are processed on this device. No account is required and we do not upload your documents to our servers. Document editing and PDF export work offline. Ads and privacy messages use the Internet. Google AdMob serves ads, with Meta Audience Network available through mediation when configured. Ad SDKs may collect IP-derived approximate location, device/advertising identifiers, app/ad interactions and diagnostics for advertising, measurement and fraud prevention. Document text, filenames, photos and PDF content are not attached to ad requests. Ad privacy choices are available in Settings where required. Provider policies: https://policies.google.com/privacy and https://www.facebook.com/privacy/policy/. PDF scanning uses Google Play services / ML Kit: initial components may be downloaded, and Google components may process technical usage, device and diagnostic data under Google terms. Scan images and results are processed on-device. We do not receive them.\n\nPhoto Picker grants access only to images you choose. A private resized copy is stored; image metadata is removed. Notification permission is optional and is used for PDF export progress and app updates. Firebase Cloud Messaging uses an app installation identifier and registration token to deliver push notifications. Manage notifications in Android settings.\n\nFiles leave the app when you choose Save as, Share or Print. The selected app, cloud provider or printer handles that copy under its own policy. We do not receive your documents.\n\nScanned PDFs are saved as private copies and can be deleted from Documents. Delete documents within the app. Unused images can be removed after a 24-hour grace period at a later startup. Each document’s latest private PDF is retained; earlier PDFs can be removed after seven days. Clearing app storage or uninstalling removes private files. Copies saved elsewhere must be deleted there. Save important PDFs outside the app before uninstalling.\n\nIf you email support, your email address and message are handled to answer your request. Do not send sensitive documents unless necessary; contact us to request deletion of support correspondence. Advertising providers handle SDK data under their own policies and your applicable privacy choices.",
-                                        "A4 Paper Typing — AMAN KUMAR\nअपडेट: 2 नवंबर 2026\nसंपर्क: AMAKUNAR.IN@GMAIL.COM\n\nदस्तावेज़, चुनी हुई तस्वीरें और PDF इसी डिवाइस पर बनते हैं। लॉगिन की ज़रूरत नहीं है और आपके दस्तावेज़ हमारे सर्वर पर अपलोड नहीं होते। दस्तावेज़ संपादन और PDF बनाना ऑफ़लाइन काम करते हैं। विज्ञापन और गोपनीयता संदेश इंटरनेट का उपयोग करते हैं। विज्ञापन Google AdMob से आते हैं; setup होने पर Meta Audience Network भी mediation के ज़रिए विज्ञापन दे सकता है। ये SDK विज्ञापन, माप और धोखाधड़ी रोकने के लिए IP से अनुमानित स्थान, डिवाइस/विज्ञापन पहचान, ऐप/विज्ञापन interactions और diagnostics संभाल सकते हैं। दस्तावेज़ का टेक्स्ट, फ़ाइल नाम, तस्वीर या PDF content विज्ञापन अनुरोध में नहीं भेजा जाता। जहाँ ज़रूरी हो, Settings में विज्ञापन गोपनीयता विकल्प उपलब्ध हैं। प्रदाता नीतियाँ: https://policies.google.com/privacy और https://www.facebook.com/privacy/policy/. PDF स्कैन के लिए Google Play services / ML Kit का उपयोग होता है। पहली बार components डाउनलोड हो सकते हैं; Google अपने नियमों के अनुसार तकनीकी उपयोग, डिवाइस और diagnostics data संभाल सकता है। स्कैन की तस्वीरें और परिणाम फोन पर process होते हैं; हमें नहीं मिलते।\n\nPhoto Picker से केवल आपकी चुनी हुई तस्वीर की निजी कॉपी बनती है; तस्वीर का मेटाडेटा हटाया जाता है। PDF की प्रगति और ऐप अपडेट के लिए सूचना अनुमति वैकल्पिक है। Firebase Cloud Messaging पुश सूचनाएँ भेजने के लिए ऐप इंस्टॉलेशन पहचान और रजिस्ट्रेशन टोकन का उपयोग करता है। सूचनाएँ Android सेटिंग से बदलें।\n\nSave as, Share या Print करने पर चुना हुआ ऐप, क्लाउड प्रदाता या प्रिंटर आपकी कॉपी संभालता है। हमें दस्तावेज़ प्राप्त नहीं होते।\n\nदस्तावेज़ ऐप में हटा सकते हैं। अनुपयोगी तस्वीरें 24 घंटे बाद अगले startup पर साफ हो सकती हैं। हर दस्तावेज़ की नई PDF रहती है; पुराने versions सात दिन बाद साफ हो सकते हैं। ऐप का डेटा साफ करने या uninstall करने पर निजी फ़ाइलें मिटती हैं। बाहर सहेजी कॉपी वहीं से हटाएँ।\n\nसहायता के लिए email करने पर आपका पता और संदेश जवाब देने के लिए उपयोग होते हैं। ज़रूरत के बिना संवेदनशील दस्तावेज़ न भेजें। सहायता-संदेश हटवाने के लिए हमसे संपर्क करें। विज्ञापन प्रदाता SDK data को अपनी नीतियों और लागू गोपनीयता विकल्पों के अनुसार संभालते हैं।",
+                                        "A4 Paper Typing — AMAN KUMAR\nUpdated 23 December 2026\nContact: AMAKUNAR.IN@GMAIL.COM\n\nDocuments, scans, selected photos, PDFs and Office files (Word, Excel, PowerPoint, TXT) are processed on your device. No account is required and we do not upload your documents to our servers. Document editing, PDF viewing/unlocking, PDF tools and PDF export work offline. Ads and privacy messages use the Internet. Google AdMob serves ads, with Meta Audience Network available through mediation when configured. Ad SDKs may collect IP-derived approximate location, device/advertising identifiers, app/ad interactions and diagnostics for advertising, measurement and fraud prevention. Document text, filenames, photos and PDF content are not attached to ad requests. Ad privacy choices are available in Settings where required. Provider policies: https://policies.google.com/privacy and https://www.facebook.com/privacy/policy/.\n\nDocument scanning uses CameraX on your device and Google ML Kit (on-device text recognition including English & Hindi/Devanagari and barcode/QR scanning). Initial model components may be managed by Google Play services under Google terms, while scan images and recognized text stay on your device. The Android photo picker grants access to the photos you choose. Sharing photos from another app grants access to the shared images. The Android file picker grants access to the documents you choose. Imported copies and app-created files appear in the app library.\n\nWhen you open password-protected PDFs with your password, decryption happens locally on your device. Read Aloud uses an installed offline Android voice. Files leave the app only when you choose Save as, Share or Print. Page images you export are saved to your phone Gallery. You can choose to watch a rewarded ad to use one Pro tool for a limited time.\n\nNotification permission is optional and is used for PDF export progress and app updates. Firebase Cloud Messaging uses an app installation identifier and registration token to deliver push notifications. If you email support, your email address and message are handled to answer your request. Optional Pro upgrades and subscriptions are processed securely through Google Play Billing.",
+                                        "A4 Paper Typing — AMAN KUMAR\nअपडेट: 23 दिसंबर 2026\nसंपर्क: AMAKUNAR.IN@GMAIL.COM\n\nदस्तावेज़, स्कैन, चुनी हुई तस्वीरें, PDF और Office फ़ाइलें (Word, Excel, PowerPoint, TXT) आपके ही डिवाइस पर प्रोसेस होती हैं। लॉगिन की ज़रूरत नहीं है और आपके दस्तावेज़ हमारे सर्वर पर अपलोड नहीं होते। लिखना, PDF पढ़ना/अनलॉक करना, PDF टूल्स और एक्सपोर्ट ऑफ़लाइन काम करते हैं। विज्ञापन और गोपनीयता संदेश इंटरनेट का उपयोग करते हैं। Google AdMob और (कॉन्फ़िगर होने पर) Meta Audience Network विज्ञापन दिखाते हैं; विज्ञापन सेटिंग्स Settings में उपलब्ध हैं। दस्तावेज़ का टेक्स्ट, फ़ाइल नाम या फ़ोटो विज्ञापन अनुरोधों में नहीं भेजे जाते।\n\nडॉक्यूमेंट स्कैनर ऑन-डिवाइस CameraX और Google ML Kit (अंग्रेज़ी और हिंदी/देवनागरी OCR व QR/बारकोड स्कैन) का उपयोग करता है। स्कैन की तस्वीरें और पहचाना गया टेक्स्ट फोन से बाहर नहीं भेजे जाते। Android Photo Picker केवल आपके द्वारा चुनी गई फ़ोटो की अनुमति देता है और Android File Picker केवल आपकी चुनी हुई फ़ाइलों की पहुँच देता है। पासवर्ड वाली PDF केवल आपके द्वारा पासवर्ड डालने पर डिवाइस पर ही खुलती हैं।\n\nसूचना अनुमति (Notification) वैकल्पिक है और केवल PDF एक्सपोर्ट प्रगति व ऐप अपडेट के लिए है; पुश नोटिफ़िकेशन के लिए Firebase Cloud Messaging ऐप इंस्टॉलेशन टोकन का उपयोग करता है। Save as, Share या Print करने पर ही फ़ाइल दूसरे ऐप तक जाती है। पेज को फ़ोटो बनाने पर तस्वीरें फ़ोन की गैलरी में सेव होती हैं। आप चाहें तो विज्ञापन देखकर एक Pro टूल कुछ समय इस्तेमाल कर सकते हैं। Pro अपग्रेड और सदस्यताएँ Google Play Billing के माध्यम से सुरक्षित होती हैं।",
                                     )
                                 else
                                     tr(
-                                        "Offline document tools • Ad-supported • No watermark\n\nBuilt with Android Jetpack, Tiptap / ProseMirror (MIT), Noto fonts (SIL OFL), PDFBox, JExcelAPI, Google ML Kit Document Scanner, Google Mobile Ads / UMP and Meta Audience Network. Third-party license texts and provider notices are bundled in assets/licenses.\n\nPDF fidelity depends on the installed Android System WebView. Inspect the actual PDF preview before printing. Templates are editable drafts, not certifications.",
+                                        "Offline document tools • Ad-supported • No watermark\n\nBuilt with Android Jetpack, Tiptap / ProseMirror (MIT), Noto fonts (SIL OFL), PDFBox, JExcelAPI, Google ML Kit text recognition and CameraX, Google Mobile Ads / UMP and Meta Audience Network. Third-party license texts and provider notices are bundled in assets/licenses.\n\nPDF fidelity depends on the installed Android System WebView. Inspect the actual PDF preview before printing. Templates are editable drafts, not certifications.",
                                         "ऑफ़लाइन दस्तावेज़ टूल • विज्ञापन समर्थित • कोई वॉटरमार्क नहीं\n\nAndroid Jetpack, Tiptap / ProseMirror (MIT) और Noto (SIL OFL) का उपयोग करता है।\n\nप्रिंट करने से पहले असली PDF प्रीव्यू जाँचें। टेम्पलेट संपादन योग्य ड्राफ़्ट हैं, प्रमाणपत्र नहीं।",
                                     ),
                         )
                     },
                     confirmButton = {
-                        TextButton(onClick = { info = null }) { Text(tr("Close", "बंद करें")) }
+                        DialogConfirm(onClick = { info = null }) { Text(tr("Close", "बंद करें")) }
                     },
+                )
+            }
+            proPaywallFeature?.let { feature ->
+                ProPaywallSheet(
+                    feature = feature,
+                    billingState = billingState,
+                    rewardAvailable = feature != ProFeature.AD_FREE && adsState.rewardedReady,
+                    rewardMinutes = REWARD_PASS_MINUTES,
+                    onWatchAd = {
+                        (context as? android.app.Activity)?.let { activity ->
+                            ads.showRewarded(activity) { earned ->
+                                if (earned) {
+                                    rewardPasses[feature] =
+                                        android.os.SystemClock.elapsedRealtime() + REWARD_PASS_MINUTES * 60_000L
+                                    val pending = pendingProAction
+                                    proPaywallFeature = null
+                                    pendingProAction = null
+                                    pending?.invoke()
+                                }
+                            }
+                        }
+                    },
+                    onDismiss = {
+                        proPaywallFeature = null
+                        pendingProAction = null
+                        billing.clearStatus()
+                    },
+                    onSelectAndBuy = { option ->
+                        val activity = context as? android.app.Activity
+                        if (activity != null) {
+                            billing.launchPurchase(activity, option)
+                        }
+                    },
+                    onRestore = billing::restorePurchases,
+                    onRetryLoadPlans = billing::reloadPlans,
+                    onOpenPrivacy = { info = "privacy" },
                 )
             }
         }
     }
 }
+
+private const val REWARD_PASS_MINUTES = 15
 
 @Composable
 private fun WordImportButton(busy: Boolean, onClick: () -> Unit) {
@@ -1466,183 +1796,90 @@ private fun WordImportButton(busy: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** One page: pick a language, see what the app does, start. */
 @Composable
-private fun Onboarding(ads: AdsController, initialLanguage: String, onStart: (String) -> Unit) {
+internal fun Onboarding(initialLanguage: String, onStart: (String) -> Unit) {
     val colors = AppTheme.colors
     var language by rememberSaveable { mutableStateOf(initialLanguage) }
-    var page by rememberSaveable { mutableIntStateOf(0) }
     fun label(en: String, hi: String) = if (language == "hi") hi else en
-    val slides = listOf(
-        Triple(Icons.Rounded.Edit, label("Text to PDF", "टेक्स्ट से PDF"), label("Use your phone’s keyboard, format text, add tables and photos, or start with a template. Preview, save, print or share as PDF.", "अपने फ़ोन के कीबोर्ड से लिखें, टेक्स्ट फ़ॉर्मैट करें, टेबल और फ़ोटो जोड़ें या टेम्पलेट से शुरू करें। PDF देखें, सहेजें, प्रिंट करें या शेयर करें।")),
-        Triple(Icons.Outlined.Description, label("Word & Excel to PDF", "Word और Excel से PDF"), label("Import DOCX, XLS, XLSX or CSV. Edit documents and spreadsheets and export them as PDF.", "DOCX, XLS, XLSX या CSV खोलें। दस्तावेज़ और स्प्रेडशीट संपादित करें और PDF बनाएँ।")),
-        Triple(Icons.Rounded.PictureAsPdf, label("Scan documents", "दस्तावेज़ स्कैन करें"), label("Scan multiple pages with your camera, adjust the crop and save them as one PDF.", "कैमरे से कई पेज स्कैन करें, क्रॉप ठीक करें और एक PDF में सहेजें।")),
-        Triple(Icons.Outlined.PictureAsPdf, label("Open & search PDFs", "PDF खोलें और खोजें"), label("Open a PDF from your file manager, scroll through pages and find or copy selectable text.", "फ़ाइल मैनेजर से PDF खोलें, पेज स्क्रॉल करें और चुनने योग्य टेक्स्ट खोजें या कॉपी करें।")),
-        Triple(Icons.Outlined.PictureAsPdf, label("Edit PDF pages", "PDF के पेज संपादित करें"), label("Split or compress PDFs. Remove, reorder, rotate or extract pages.", "PDF बाँटें या कंप्रेस करें। पेज हटाएँ, क्रम बदलें, घुमाएँ या अलग निकालें।")),
-        Triple(Icons.Outlined.Description, label("Templates & recent files", "टेम्पलेट और हाल की फ़ाइलें"), label("Start from a ready-made template, find recent work in Documents, or open a supported file from another app using Open with.", "तैयार टेम्पलेट से शुरू करें, दस्तावेज़ में अपना हाल का काम ढूँढें या दूसरे ऐप से समर्थित फ़ाइल ‘Open with’ के ज़रिए खोलें।")),
-        Triple(Icons.Rounded.PictureAsPdf, label("Photos to PDF", "फ़ोटो से PDF"), label("Pick photos from your gallery, arrange them as pages and save or share the PDF.", "गैलरी से फ़ोटो चुनें, उन्हें पेजों के रूप में व्यवस्थित करें और PDF सहेजें या शेयर करें।")),
+    val features = listOf(
+        Triple(Icons.Rounded.Edit, label("Write on an A4 page", "A4 पेज पर लिखें"), label("Hindi or English, with tables and photos", "हिंदी या English, टेबल और फ़ोटो के साथ")),
+        Triple(Icons.Outlined.PhotoCamera, label("Scan with the camera", "कैमरे से स्कैन करें"), label("Many pages in one clean PDF", "कई पेज, एक साफ़ PDF")),
+        Triple(Icons.Rounded.PictureAsPdf, label("Do more with PDFs", "PDF के सारे काम"), label("Join, split, compress, sign and lock", "जोड़ें, बाँटें, छोटा करें, साइन और लॉक करें")),
     )
-    androidx.activity.compose.BackHandler(page > 0) { page-- }
-    Surface(Modifier.fillMaxSize(), color = colors.bg) {
+    Surface(Modifier.fillMaxSize(), color = colors.bg, contentColor = colors.ink) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp)) {
-            Surface(
-                modifier = Modifier.padding(top = 18.dp),
-                shape = RoundedCornerShape(50),
-                color = colors.accentSoft,
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterVertically),
             ) {
-                Text(
-                    label("Made in India", "भारत में निर्मित"),
-                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    color = colors.accentText, fontWeight = FontWeight.SemiBold,
-                )
-            }
-            if (page > 0) {
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    if (maxWidth >= 300.dp && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 600) {
-                        AdBanner(ads, language = language, modifier = Modifier.padding(vertical = 8.dp))
-                    }
+                Column {
+                    androidx.compose.foundation.Image(
+                        androidx.compose.ui.res.painterResource(com.a4sizepaper.typing.texttopdf.R.drawable.ic_a4_splash),
+                        null, Modifier.offset(x = (-16).dp).size(84.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        label("Write it. Make it a PDF.", "लिखिए और PDF बनाइए।"),
+                        style = MaterialTheme.typography.headlineLarge,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        label("Your documents stay on this phone.", "आपके दस्तावेज़ इसी फ़ोन में रहते हैं।"),
+                        style = MaterialTheme.typography.bodyLarge, color = colors.muted,
+                    )
                 }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 12.dp)
-                    .semantics { contentDescription = label("Step ${page + 1} of ${slides.size + 1}", "चरण ${page + 1} / ${slides.size + 1}") },
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                repeat(slides.size + 1) { step ->
-                    Box(Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(50))
-                        .background(if (step <= page) colors.accent else colors.line))
-                }
-            }
-            key(page) {
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                ) {
-                    if (page == 0) {
-                        androidx.compose.foundation.Image(
-                            androidx.compose.ui.res.painterResource(com.a4sizepaper.typing.texttopdf.R.drawable.ic_a4_splash),
-                            null, Modifier.size(96.dp),
-                        )
-                        Text(label("Welcome to A4 Paper Typing", "A4 Paper Typing में आपका स्वागत है"), style = MaterialTheme.typography.headlineMedium, color = colors.ink)
-                        Text(label("Choose your language", "अपनी भाषा चुनें"), color = colors.muted)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            FilterChip(language != "hi", { language = "en" }, { Text("English") })
-                            FilterChip(language == "hi", { language = "hi" }, { Text("हिंदी") })
-                        }
-                    } else {
-                        val (icon, title, body) = slides[page - 1]
-                        val previewLabels = when (page) {
-                            1 -> listOf("A4", "B / I / U", "PDF")
-                            2 -> listOf("DOCX", "XLSX", "CSV")
-                            3 -> listOf(label("Scan", "स्कैन"), label("Crop", "क्रॉप"), "PDF")
-                            4 -> listOf(label("Open", "खोलें"), label("Search", "खोजें"), label("Copy", "कॉपी करें"))
-                            5 -> listOf(label("Remove", "हटाएँ"), label("Rotate", "घुमाएँ"), label("Compress", "कंप्रेस"))
-                            6 -> listOf(label("Templates", "टेम्पलेट"), label("Recent", "हाल के"))
-                            else -> listOf(label("Gallery", "गैलरी"), "PDF")
-                        }
-                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), color = colors.accentSoft) {
-                            Column(
-                            Modifier.fillMaxWidth().background(
-                                Brush.verticalGradient(listOf(colors.accentSoft, colors.surface))
-                            ).padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                OnboardingGraphic(page, icon)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    previewLabels.forEach { caption ->
-                                        Surface(shape = RoundedCornerShape(10.dp), color = colors.surface) {
-                                            Text(caption, Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                                color = colors.ink, style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
+                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    features.forEach { (icon, title, detail) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(48.dp).background(colors.accentSoft, RoundedCornerShape(16.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(icon, null, Modifier.size(23.dp), tint = colors.accentText) }
+                            Spacer(Modifier.width(16.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(title, style = MaterialTheme.typography.titleMedium)
+                                Text(detail, style = MaterialTheme.typography.bodyMedium, color = colors.muted)
                             }
                         }
-                        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = colors.ink)
-                        Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.muted)
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (page > 0) TextButton(onClick = { page-- }) { Text(label("Back", "पीछे")) }
-                Spacer(Modifier.weight(1f))
-                Text("${page + 1} / ${slides.size + 1}", color = colors.muted)
+            Row(Modifier.fillMaxWidth().padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                listOf("hi" to "हिंदी", "en" to "English").forEach { (code, name) ->
+                    val chosen = language == code
+                    Surface(
+                        selected = chosen,
+                        onClick = { language = code },
+                        modifier = Modifier.weight(1f).semantics { role = androidx.compose.ui.semantics.Role.RadioButton },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (chosen) colors.accentSoft else colors.surface,
+                        contentColor = if (chosen) colors.accentText else colors.ink,
+                        border = androidx.compose.foundation.BorderStroke(if (chosen) 2.dp else 1.dp, if (chosen) colors.accentText else colors.line),
+                    ) {
+                        Box(Modifier.heightIn(min = 52.dp), contentAlignment = Alignment.Center) {
+                            Text(name, style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                }
             }
             Button(
-                onClick = { if (page == slides.size) onStart(language) else page++ },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).heightIn(min = 52.dp),
+                onClick = { onStart(language) },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).heightIn(min = 56.dp),
+                shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-            ) { Text(if (page == slides.size) label("Get started", "शुरू करें") else label("Next", "आगे")) }
+            ) { Text(label("Get started", "शुरू करें"), style = MaterialTheme.typography.titleMedium) }
         }
     }
 }
 
 @Composable
-private fun OnboardingGraphic(page: Int, icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    val colors = AppTheme.colors
-    BoxWithConstraints(Modifier.fillMaxWidth().height(128.dp), contentAlignment = Alignment.Center) {
-        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-            val unit = minOf(size.width / 240f, size.height / 128f)
-            val origin = (size.width - 240f * unit) / 2
-            fun point(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(origin + x * unit, y * unit)
-            fun panel(x: Float, y: Float, w: Float, h: Float, color: Color) {
-                drawRoundRect(color, point(x, y), androidx.compose.ui.geometry.Size(w * unit, h * unit),
-                    androidx.compose.ui.geometry.CornerRadius(8 * unit))
-            }
-            fun line(x: Float, y: Float, endX: Float, endY: Float, color: Color = colors.accentText) {
-                drawLine(color, point(x, y), point(endX, endY), 2.5f * unit)
-            }
-            panel(28f, 16f, 116f, 101f, colors.accentSoft)
-            panel(37f, 8f, 116f, 101f, colors.surface)
-            when (page) {
-                2 -> {
-                    panel(47f, 20f, 96f, 18f, colors.accentSoft)
-                    for (row in 0..4) line(47f, 38f + row * 14, 143f, 38f + row * 14, colors.line)
-                    for (column in 0..3) line(47f + column * 32, 20f, 47f + column * 32, 94f, colors.line)
-                }
-                3 -> {
-                    for (x in listOf(48f, 142f)) for (y in listOf(20f, 95f)) {
-                        line(x, y, x + if (x == 48f) 15f else -15f, y)
-                        line(x, y, x, y + if (y == 20f) 15f else -15f)
-                    }
-                    for (row in 0..3) line(67f, 41f + row * 11, 124f, 41f + row * 11, colors.line)
-                }
-                5, 6, 7 -> {
-                    for (card in 0..2) {
-                        val x = 46f + card * 32
-                        panel(x, 29f, 27f, 56f, colors.accentSoft)
-                        if (page == 7) {
-                            drawCircle(colors.accentText, 3 * unit, point(x + 17, 46f))
-                            line(x + 4, 69f, x + 11, 56f)
-                            line(x + 11, 56f, x + 23, 69f)
-                        } else for (row in 0..3) line(x + 5, 41f + row * 9, x + 22, 41f + row * 9, colors.muted)
-                    }
-                }
-                else -> {
-                    if (page == 4) panel(48f, 48f, 69f, 12f, colors.accentSoft)
-                    for (row in 0..5) line(50f, 27f + row * 12, if (row % 3 == 0) 110f else 137f,
-                        27f + row * 12, if (row == 0) colors.accentText else colors.muted)
-                    if (page == 1) line(114f, 83f, 114f, 94f)
-                }
-            }
-            line(161f, 61f, 176f, 61f)
-            line(171f, 56f, 176f, 61f)
-            line(171f, 66f, 176f, 61f)
-            panel(181f, 40f, 42f, 42f, colors.accentSoft)
-        }
-        val graphicWidth = minOf(maxWidth, 240.dp)
-        Icon(icon, null, Modifier.offset(x = graphicWidth * (82f / 240f), y = (-3).dp)
-            .size(graphicWidth * 0.1f), tint = colors.accentText)
-    }
-}
-
-@Composable
-internal fun HomeNavigation(tab: String, onScan: () -> Unit, onAi: () -> Unit, onPdf: () -> Unit, onSelect: (String) -> Unit) {
+internal fun HomeNavigation(tab: String, onScan: () -> Unit, onPdf: () -> Unit, onSelect: (String) -> Unit) {
     Surface(color = AppTheme.colors.surface) {
         Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = AppTheme.colors.line)
             Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                listOf("home", "documents", "scan", "ai", "pdf").forEach { key ->
+                listOf("home", "documents", "scan", "templates", "pdf").forEach { key ->
                     if (key == "scan") {
                         Column(Modifier.weight(1.1f), horizontalAlignment = Alignment.CenterHorizontally) {
                             FilledIconButton(
@@ -1658,8 +1895,8 @@ internal fun HomeNavigation(tab: String, onScan: () -> Unit, onAi: () -> Unit, o
                             Text(tr("Scan", "स्कैन"), color = AppTheme.colors.accentText, fontSize = 11.sp)
                         }
                     } else {
-                        val label = when(key) { "home" -> tr("Home", "होम"); "documents" -> tr("Documents", "दस्तावेज़"); "ai" -> "AI Tools"; else -> tr("PDF Tools", "PDF टूल्स") }
-                        val icon = when(key) { "home" -> Icons.Outlined.Home; "documents" -> Icons.Outlined.Description; "ai" -> Icons.Outlined.AutoAwesome; else -> Icons.Outlined.PictureAsPdf }
+                        val label = when(key) { "home" -> tr("Home", "होम"); "documents" -> tr("Documents", "दस्तावेज़"); "templates" -> tr("Templates", "टेम्पलेट"); else -> tr("PDF Tools", "PDF टूल्स") }
+                        val icon = when(key) { "home" -> Icons.Outlined.Home; "documents" -> Icons.Outlined.Description; "templates" -> Icons.Outlined.GridView; else -> Icons.Outlined.PictureAsPdf }
                         val selected = tab == key
                         val tint by animateColorAsState(
                             if (selected) AppTheme.colors.accentText else AppTheme.colors.muted,
@@ -1676,7 +1913,7 @@ internal fun HomeNavigation(tab: String, onScan: () -> Unit, onAi: () -> Unit, o
                             tween(180),
                             label = "Navigation icon scale",
                         )
-                        Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(tileColor).clickable { when (key) { "ai" -> onAi(); "pdf" -> onPdf(); else -> onSelect(key) } }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(tileColor).clickable { when (key) { "pdf" -> onPdf(); else -> onSelect(key) } }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(icon, null, Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale }, tint = tint)
                             Spacer(Modifier.height(4.dp))
                             Text(label, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = tint, fontWeight = if(tab == key) FontWeight.SemiBold else FontWeight.Medium)
@@ -1738,139 +1975,6 @@ private fun SearchBox(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SearchPopup(
-    docs: List<DocumentEntry>,
-    onDismiss: () -> Unit,
-    onOpenDoc: (DocumentEntry) -> Unit,
-    onShareDoc: (DocumentEntry) -> Unit,
-    onRenameDoc: (DocumentEntry) -> Unit,
-    onDuplicateDoc: (DocumentEntry) -> Unit,
-    onDeleteDoc: (DocumentEntry) -> Unit,
-    onSelectTemplate: (Template) -> Unit,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
-    val matchingDocs =
-        remember(docs, query) { docs.filter { it.title.contains(query, ignoreCase = true) } }
-    val matchingTemplates =
-        remember(query) {
-            Templates.all.filter { (it.name + it.category).contains(query, ignoreCase = true) }
-        }
-
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties =
-            androidx.compose.ui.window.DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false,
-            ),
-    ) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize().imePadding(),
-            topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = onDismiss) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = tr("Back", "वापस"),
-                            )
-                        }
-                    },
-                    title = {
-                        androidx.compose.foundation.text.BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle =
-                                MaterialTheme.typography.titleMedium.copy(
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                            decorationBox = { innerTextField ->
-                                if (query.isEmpty()) {
-                                    Text(
-                                        tr(
-                                            "Search documents & templates…",
-                                            "दस्तावेज़ और टेम्पलेट खोजें…",
-                                        ),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                innerTextField()
-                            },
-                        )
-                    },
-                    actions = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = tr("Clear search", "खोज साफ़ करें"),
-                                )
-                            }
-                        }
-                    },
-                )
-            },
-        ) { padding ->
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (matchingDocs.isEmpty() && matchingTemplates.isEmpty()) {
-                    item { EmptyState(searching = true) }
-                }
-                if (matchingDocs.isNotEmpty()) {
-                    item {
-                        Text(
-                            tr("Recent documents", "हाल के दस्तावेज़"),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    items(matchingDocs, key = { "doc-${it.id}" }) { doc ->
-                        DocumentCard(
-                            doc = doc,
-                            onOpen = { onOpenDoc(doc) },
-                            onShare = { onShareDoc(doc) },
-                            onRename = { onRenameDoc(doc) },
-                            onDuplicate = { onDuplicateDoc(doc) },
-                            onDelete = { onDeleteDoc(doc) },
-                        )
-                    }
-                }
-                if (matchingTemplates.isNotEmpty()) {
-                    item {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            tr("Templates", "टेम्पलेट"),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    items(matchingTemplates.chunked(2)) { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            row.forEach { template ->
-                                TemplateCard(template, Modifier.weight(1f)) {
-                                    onSelectTemplate(template)
-                                }
-                            }
-                            if (row.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun SectionHeading(title: String, action: String, onClick: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1881,43 +1985,6 @@ private fun SectionHeading(title: String, action: String, onClick: () -> Unit) {
             fontWeight = FontWeight.Bold,
         )
         TextButton(onClick) { Text(action) }
-    }
-}
-
-@Composable
-internal fun TemplateCard(template: Template, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp, pressedElevation = 0.dp),
-    ) {
-        Column(Modifier.padding(12.dp)) {
-            Box(
-                Modifier.fillMaxWidth()
-                    .height(72.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant,
-                        MaterialTheme.shapes.small,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                MiniPaper(
-                    remember(template.id) { template.filledParagraphs() },
-                    Modifier.width(46.dp).height(64.dp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(template.name, fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                template.category,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.tertiary,
-            )
-        }
     }
 }
 
@@ -2082,26 +2149,10 @@ private fun CompactSettingsRow(
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.muted)
         }
         Spacer(Modifier.width(8.dp))
-        if (onClick != null) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(19.dp), tint = colors.muted)
-        else trailing()
-    }
-}
-
-@Composable
-private fun SettingsWelcome() {
-    val colors = AppTheme.colors
-    Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(tr("Settings", "सेटिंग्स"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = colors.ink)
-            Text("A4 Paper Typing", style = MaterialTheme.typography.bodyMedium, color = colors.muted)
-        }
-        Surface(shape = CircleShape, color = colors.accentSoft) {
-            Text(
-                "v${BuildConfig.VERSION_NAME}",
-                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                color = colors.accentText,
-                fontWeight = FontWeight.SemiBold,
-            )
+        trailing()
+        if (onClick != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(19.dp), tint = colors.muted)
         }
     }
 }
@@ -2121,7 +2172,7 @@ private fun SettingsChoices(
                 Surface(
                     onClick = { onSelect(key) },
                     shape = RoundedCornerShape(10.dp),
-                    color = if (active) colors.accent else Color.Transparent,
+                    color = androidx.compose.animation.animateColorAsState(if (active) colors.accent else colors.accent.copy(alpha = 0f), label = "choice").value,
                     contentColor = if (active) colors.onAccent else colors.muted,
                 ) {
                     Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
@@ -2143,85 +2194,6 @@ fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onSelect: (
     ) {
         options.forEach { (key, label) ->
             FilterChip(selected == key, { onSelect(key) }, label = { Text(label) })
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun TemplatePreview(
-    template: Template,
-    onBack: () -> Unit,
-    onUse: (Template, Map<String, String>) -> Unit,
-) {
-    val values = remember(template.id) { mutableStateMapOf<String, String>() }
-    BackHandler(onBack = onBack)
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(template.name) },
-                navigationIcon = {
-                    IconButton(onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Back", "वापस"))
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            Surface(shadowElevation = 4.dp) {
-                FluentButton(
-                    onClick = { onUse(template, values.toMap()) },
-                    Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp).height(52.dp),
-                ) {
-                    Text(tr("Use this template", "इस टेम्पलेट का उपयोग करें"))
-                }
-            }
-        },
-    ) { padding ->
-        LazyColumn(
-            Modifier.padding(padding),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item { Text(template.description, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        template.filledParagraphs(values).forEachIndexed { i, text ->
-                            Text(
-                                text,
-                                color = Color(0xFF172033),
-                                fontWeight = if (i == 0) FontWeight.Bold else FontWeight.Normal,
-                            )
-                        }
-                    }
-                }
-            }
-            item {
-                Text(
-                    tr("Fill in the details (optional)", "जानकारी भरें (वैकल्पिक)"),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            }
-            items(template.fields) { field ->
-                OutlinedTextField(
-                    values[field] ?: "",
-                    { values[field] = it },
-                    label = { Text(field) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            item {
-                Text(
-                    tr(
-                        "Everything remains editable in the document.",
-                        "दस्तावेज़ में सभी चीज़ें बदली जा सकती हैं।",
-                    )
-                )
-            }
         }
     }
 }
